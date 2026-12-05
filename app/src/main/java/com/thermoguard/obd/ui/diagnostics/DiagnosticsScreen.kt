@@ -120,8 +120,8 @@ fun DiagnosticsScreen() {
             Note("El OBD-II genérico no informa las RPM del electroventilador, la presión ni el nivel de aceite, ni el nivel de refrigerante.")
         }
 
-        Card("Parámetros de fabricante") {
-            Note(com.thermoguard.obd.core.obd.ManufacturerPids.VEHICLE + ". Solo lectura; nada sin identificador verificado.")
+        Card("Parámetros de fabricante (experimental)") {
+            Note(com.thermoguard.obd.core.obd.ManufacturerPids.VEHICLE + ". Experimental y solo lectura: nada sin identificador verificado, y ninguno decide alertas.")
             com.thermoguard.obd.core.obd.ManufacturerPids.MAZDA_BL.forEachIndexed { i, p ->
                 if (i > 0) RowDivider()
                 val color = if (p.command != null) Tg.Yellow else Tg.TextSecondary

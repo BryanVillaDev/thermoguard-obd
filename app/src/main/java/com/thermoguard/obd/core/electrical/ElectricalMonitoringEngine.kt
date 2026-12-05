@@ -31,12 +31,15 @@ enum class ElectricalSeverity { INFO, ADVISORY, WARNING, CRITICAL }
  * a la vez (una por fuente, la discrepancia y la comunicacion), la fila muestra la primera.
  */
 enum class ElectricalFlag(val label: String) {
-    OVERVOLTAGE_CRITICAL("Sobretensión repetida"),
-    OVERVOLTAGE("Sobretensión confirmada"),
+    OVERVOLTAGE_CRITICAL("Sobretensión confirmada y repetida"),
+    OVERVOLTAGE("Sobretensión confirmada por ambas fuentes"),
     LOW_VOLTAGE("Voltaje bajo sostenido"),
+    OVERVOLTAGE_UNCORROBORATED("Sobretensión no corroborada"),
     HIGH_INTERMITTENT("Picos altos repetidos"),
     HIGH_ISOLATED("Pico alto aislado, sin confirmar"),
+    IDLE_VOLTAGE_DROP("Caída de voltaje en ralentí"),
     SENSOR_DISCREPANCY("Fuentes en desacuerdo"),
+    SENSOR_OFFSET("Desfase sistemático ATRV/ECU"),
     LOW_ISOLATED("Lectura baja aislada"),
     COMM_ERROR("Error de comunicación"),
     OK("Normal"),
@@ -46,10 +49,14 @@ enum class ElectricalFlag(val label: String) {
 enum class ElectricalEventType(val category: ElectricalCategory, val flag: ElectricalFlag, val label: String) {
     HIGH_VOLTAGE_ISOLATED(ElectricalCategory.SUSPECTED_ANOMALY, ElectricalFlag.HIGH_ISOLATED, "Lectura sobre el umbral, sin confirmar"),
     HIGH_VOLTAGE_INTERMITTENT(ElectricalCategory.SUSPECTED_ANOMALY, ElectricalFlag.HIGH_INTERMITTENT, "Picos altos repetidos"),
-    OVERVOLTAGE_SUSTAINED(ElectricalCategory.SUSPECTED_ANOMALY, ElectricalFlag.OVERVOLTAGE, "Sobretensión confirmada"),
-    OVERVOLTAGE_CRITICAL(ElectricalCategory.SUSPECTED_ANOMALY, ElectricalFlag.OVERVOLTAGE_CRITICAL, "Sobretensión repetida"),
+    OVERVOLTAGE_CONFIRMED(ElectricalCategory.SUSPECTED_ANOMALY, ElectricalFlag.OVERVOLTAGE, "Sobretensión confirmada por ambas fuentes"),
+    OVERVOLTAGE_CRITICAL(ElectricalCategory.SUSPECTED_ANOMALY, ElectricalFlag.OVERVOLTAGE_CRITICAL, "Sobretensión confirmada y repetida"),
+    OVERVOLTAGE_UNCORROBORATED(ElectricalCategory.SUSPECTED_ANOMALY, ElectricalFlag.OVERVOLTAGE_UNCORROBORATED, "Sobretensión no corroborada"),
     LOW_VOLTAGE_SUSTAINED(ElectricalCategory.SUSPECTED_ANOMALY, ElectricalFlag.LOW_VOLTAGE, "Voltaje bajo sostenido"),
+    /** Observacion, no anomalia: la causa (ventilador, A/C, otra carga) no se puede leer. */
+    IDLE_VOLTAGE_DROP(ElectricalCategory.SUSPECTED_ANOMALY, ElectricalFlag.IDLE_VOLTAGE_DROP, "Caída de voltaje en ralentí"),
     SENSOR_DISCREPANCY(ElectricalCategory.SENSOR_DISCREPANCY, ElectricalFlag.SENSOR_DISCREPANCY, "Discrepancia entre ECU y ATRV"),
+    SYSTEMATIC_OFFSET(ElectricalCategory.SENSOR_DISCREPANCY, ElectricalFlag.SENSOR_OFFSET, "Desfase sistemático entre ATRV y ECU"),
     COMMUNICATION_ERROR(ElectricalCategory.COMMUNICATION_ERROR, ElectricalFlag.COMM_ERROR, "Lecturas de voltaje fallidas"),
 }
 
@@ -80,6 +87,19 @@ data class ElectricalConfig(
     val crankSettleMs: Long = 10_000,
     /** Mas viejo que esto, el valor no se usa en la fila del CSV. */
     val staleMs: Long = 15_000,
+    /** Pares independientes ATRV/ECU para reconocer un desfase sistematico (5 s por par). */
+    val offsetMinPairs: Int = 6,
+    val offsetWindowPairs: Int = 20,
+    /** Dispersion maxima (MAD) de las diferencias para llamarlas desfase estable y no ruido. */
+    val offsetMaxMadV: Double = 0.15,
+    /** Una lectura ATRV "sigue a la ECU" si se aparta de ECU + desfase a lo sumo esto. */
+    val offsetToleranceV: Double = 0.4,
+    /** Ralenti: motor encendido, detenido o avanzando a paso de trafico (hasta esta velocidad). */
+    val idleMaxKmh: Double = 5.0,
+    /** Caida respecto de la mediana reciente en ralenti. */
+    val idleDropV: Double = 0.3,
+    val idleBaselineMs: Long = 90_000,
+    val idleBaselineReadings: Int = 4,
 )
 
 /** Una adquisicion independiente: cada consulta al ELM327 produce una sola, con su id. */
@@ -159,6 +179,8 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
         var low = 0
         var commErrors = 0
         val spikes = ArrayDeque<Long>()
+        val idle = ArrayDeque<Pair<Long, Double>>()
+        var drop = 0
         var flag = ElectricalFlag.NO_DATA
     }
 
@@ -168,6 +190,17 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
     private var discrepancyStreak = 0
     private var lastPair: Pair<Long, Long>? = null
     private var lastDelta: Double? = null
+    /** ATRV menos ECU de los ultimos pares independientes. */
+    private val pairDeltas = ArrayDeque<Double>()
+    private var reportedOffset: Double? = null
+    private val idleDrops = ArrayDeque<ElectricalEvent>()
+
+    /**
+     * Desfase sistematico ATRV menos ECU, o null si no hay uno estable. Solo clasifica: ningun valor se
+     * corrige con el, porque sin un multimetro no se sabe cual de las dos fuentes esta bien.
+     */
+    var offset: Double? = null
+        private set
 
     private var runningSince: Long? = null
     private var seenOff = false
@@ -229,10 +262,16 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
         } else {
             s.commErrors = 0
             s.lastValid = r
-            classify(s, r, other, ::emit)
+            // Primero el par: si con esta lectura se reconoce el desfase, ya la clasifica.
             compare(source, r, other, ::emit)
+            classify(s, r, other, ::emit)
+            idleDrop(s, r, vehicle, ::emit)
         }
 
+        events.filter { it.type == ElectricalEventType.IDLE_VOLTAGE_DROP }.forEach {
+            idleDrops.addLast(it)
+            if (idleDrops.size > 100) idleDrops.removeFirst()
+        }
         val flags = currentFlags()
         alert?.let { if (it.type.flag !in flags) alert = null }
         events.filter { it.severity >= ElectricalSeverity.ADVISORY }.forEach { e ->
@@ -249,8 +288,24 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
     ) {
         val v = r.valueV!!
         val t = r.acquiredAt
+        val isAtrv = r.source == VoltageSource.ATRV
+        val ecuV = if (isAtrv) other?.valueV else v
+        val atrvV = if (isAtrv) v else other?.valueV
+        val off = offset
+        // Si falto la lectura de la ECU de este ciclo, el ATRV se compara con la ultima vigente.
+        val ecuRef = ecuV ?: if (isAtrv) sources.getValue(VoltageSource.ECU).lastValid?.takeIf { t - it.acquiredAt <= config.staleMs }?.valueV else null
+        // El ATRV se mueve junto con la ECU, con el desfase ya conocido: mide lo mismo que ella.
+        val tracksOffset = off != null && ecuRef != null && atrvV != null && abs((atrvV - ecuRef) - off) <= config.offsetToleranceV
         while (s.spikes.isNotEmpty() && t - s.spikes.first() > config.intermittentWindowMs) s.spikes.removeFirst()
-        val high = v > config.warnAboveV
+        if (isAtrv && tracksOffset && ecuRef!! <= config.warnAboveV) {
+            // La ECU (fuente prioritaria) decide si hay sobretension o caida; el ATRV no suma lecturas propias.
+            s.high = 0; s.escalate = 0; s.low = 0
+            s.flag = ElectricalFlag.SENSOR_OFFSET
+            return
+        }
+        // Con desfase conocido, el ATRV es alto solo si lo es aun descontando su desfase habitual. Es solo para
+        // clasificar: el valor registrado no se corrige (eso exige validar con multimetro).
+        val high = v > config.warnAboveV && (!isAtrv || off == null || v - off > config.warnAboveV)
         val lowLimit = when (engineState) {
             EngineState.RUNNING -> config.lowRunningV
             EngineState.CRANKING -> null
@@ -261,12 +316,17 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
         s.escalate = if (v >= config.escalateFromV) s.escalate + 1 else 0
         s.low = if (low) s.low + 1 else 0
         val ctx = context(r, other)
-        // La otra fuente, en el mismo instante, tambien sobre el umbral: confirma sin esperar otra lectura.
-        val crossConfirmed = high && (other?.valueV ?: 0.0) > config.warnAboveV
+        // Corroborada: la otra fuente, en el mismo instante, tambien la ve. Con desfase conocido, el ATRV
+        // corrobora a la ECU solo si subio con ella, no por marcar alto de por si.
+        val corroborated = high && if (isAtrv) (if (off != null) tracksOffset else true) && (ecuV ?: 0.0) > config.warnAboveV
+            else atrvV != null && (if (off != null) tracksOffset else atrvV > config.warnAboveV)
+        val ecuEscalate = sources.getValue(VoltageSource.ECU).escalate
+        val critical = corroborated && (ecuEscalate >= config.escalateReadings || (off == null && s.escalate >= config.escalateReadings))
         val previous = s.flag
         s.flag = when {
-            s.escalate >= config.escalateReadings -> ElectricalFlag.OVERVOLTAGE_CRITICAL
-            high && (s.high >= config.confirmReadings || crossConfirmed) -> ElectricalFlag.OVERVOLTAGE
+            critical -> ElectricalFlag.OVERVOLTAGE_CRITICAL
+            corroborated -> ElectricalFlag.OVERVOLTAGE
+            high && s.high >= config.confirmReadings -> ElectricalFlag.OVERVOLTAGE_UNCORROBORATED
             high -> { s.spikes.addLast(t); if (s.spikes.size >= config.intermittentSpikes) ElectricalFlag.HIGH_INTERMITTENT else ElectricalFlag.HIGH_ISOLATED }
             s.low >= config.confirmReadings -> ElectricalFlag.LOW_VOLTAGE
             low -> ElectricalFlag.LOW_ISOLATED
@@ -275,12 +335,23 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
         }
         val value = fmt(v) + " (${r.source.label}, muestra #${r.sampleId})"
         when (s.flag) {
-            ElectricalFlag.OVERVOLTAGE_CRITICAL -> if (previous != s.flag) emit(ElectricalEventType.OVERVOLTAGE_CRITICAL, ElectricalSeverity.CRITICAL, s.escalate,
-                "${s.escalate} lecturas independientes seguidas de ${fmt(config.escalateFromV)} o más: $value. Posible sobretensión real del sistema de carga.$ctx")
-            ElectricalFlag.OVERVOLTAGE -> if (previous != s.flag && previous != ElectricalFlag.OVERVOLTAGE_CRITICAL) emit(ElectricalEventType.OVERVOLTAGE_SUSTAINED, ElectricalSeverity.WARNING,
-                if (crossConfirmed) 2 else s.high,
-                (if (crossConfirmed && s.high < config.confirmReadings) "Ambas fuentes sobre ${fmt(config.warnAboveV)} a la vez: "
-                else "${s.high} lecturas independientes seguidas sobre ${fmt(config.warnAboveV)}: ") + "$value.$ctx")
+            ElectricalFlag.OVERVOLTAGE_CRITICAL -> if (previous != s.flag) emit(ElectricalEventType.OVERVOLTAGE_CRITICAL, ElectricalSeverity.CRITICAL,
+                maxOf(s.escalate, ecuEscalate),
+                "Ambas fuentes sobre ${fmt(config.warnAboveV)} y lecturas independientes seguidas de ${fmt(config.escalateFromV)} o más: $value. " +
+                    "Posible sobretensión real del sistema de carga.$ctx")
+            ElectricalFlag.OVERVOLTAGE -> if (previous != s.flag && previous != ElectricalFlag.OVERVOLTAGE_CRITICAL) emit(
+                ElectricalEventType.OVERVOLTAGE_CONFIRMED, ElectricalSeverity.WARNING, 2,
+                "ECU y ATRV sobre ${fmt(config.warnAboveV)} a la vez: $value.$ctx")
+            ElectricalFlag.OVERVOLTAGE_UNCORROBORATED -> if (previous != s.flag) {
+                val otherSrc = otherOf(r.source)
+                val ecuAvailable = sources.getValue(VoltageSource.ECU).lastValid?.let { t - it.acquiredAt <= config.staleMs } == true
+                // La ECU es la fuente prioritaria: su lectura alta pesa mas que la del adaptador.
+                val severity = if (r.source == VoltageSource.ECU || !ecuAvailable) ElectricalSeverity.WARNING else ElectricalSeverity.ADVISORY
+                emit(ElectricalEventType.OVERVOLTAGE_UNCORROBORATED, severity, s.high,
+                    "${s.high} lecturas independientes seguidas sobre ${fmt(config.warnAboveV)}: $value. " +
+                        (if (other?.valueV != null) "${otherSrc.label} no lo confirma." else "Sin lectura de ${otherSrc.label} para contrastar.") +
+                        "$ctx Verifique con un multímetro en la batería.")
+            }
             ElectricalFlag.HIGH_INTERMITTENT, ElectricalFlag.HIGH_ISOLATED -> if (high) {
                 // Cada pico se conserva como evidencia y alerta; el patron repetido se registra una vez.
                 emit(ElectricalEventType.HIGH_VOLTAGE_ISOLATED, ElectricalSeverity.ADVISORY, 1,
@@ -298,6 +369,39 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
         }
     }
 
+    /**
+     * Caida en ralenti de la fuente prioritaria (ECU; ATRV solo sin ECU) respecto de su mediana reciente.
+     * Es una observacion para correlacionar con las recuperaciones termicas, no una anomalia ni una causa.
+     */
+    private fun idleDrop(
+        s: SourceState,
+        r: VoltageReading,
+        vehicle: VehicleSnapshot,
+        emit: (ElectricalEventType, ElectricalSeverity, Int, String) -> Unit,
+    ) {
+        val t = r.acquiredAt
+        val v = r.valueV!!
+        val primary = r.source == VoltageSource.ECU ||
+            sources.getValue(VoltageSource.ECU).lastValid?.let { t - it.acquiredAt <= config.staleMs } != true
+        val idle = engineState == EngineState.RUNNING && (vehicle.speedKmh ?: Double.MAX_VALUE) <= config.idleMaxKmh
+        // Moverse un momento no borra la base: las lecturas viejas salen solas por la ventana de tiempo.
+        if (!primary || !idle) { s.drop = 0; return }
+        while (s.idle.isNotEmpty() && t - s.idle.first().first > config.idleBaselineMs) s.idle.removeFirst()
+        val base = s.idle.takeIf { it.size >= config.idleBaselineReadings }?.let { q -> median(q.map { it.second }) }
+        s.idle.addLast(t to v)
+        s.drop = if (base != null && v <= base - config.idleDropV) s.drop + 1 else 0
+        if (s.drop >= config.confirmReadings && s.flag == ElectricalFlag.OK) s.flag = ElectricalFlag.IDLE_VOLTAGE_DROP
+        if (s.drop == config.confirmReadings) {
+            emit(ElectricalEventType.IDLE_VOLTAGE_DROP, ElectricalSeverity.INFO, s.drop,
+                "Caída de ${fmt(base!! - v)} en ralentí: ${fmt(v)} (${r.source.label}, muestra #${r.sampleId}) frente a ${fmt(base)} " +
+                    "de mediana en los últimos ${config.idleBaselineMs / 1000} s. Puede ser el electroventilador, el aire acondicionado " +
+                    "u otra carga: no se atribuye a ninguno.")
+        }
+    }
+
+    /** Caidas de voltaje en ralenti registradas entre [from] y [to], para cruzarlas con las recuperaciones termicas. */
+    fun idleDropsBetween(from: Long, to: Long): List<ElectricalEvent> = idleDrops.filter { it.at in from..to }
+
     private fun compare(
         source: VoltageSource,
         r: VoltageReading,
@@ -313,10 +417,28 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
         lastPair = ecu.sampleId to atrv.sampleId
         val delta = ecu.valueV!! - atrv.valueV!!
         lastDelta = delta
-        discrepancyStreak = if (abs(delta) > config.maxDiscrepancyV) discrepancyStreak + 1 else 0
+        pairDeltas.addLast(-delta)
+        while (pairDeltas.size > config.offsetWindowPairs) pairDeltas.removeFirst()
+        offset = pairDeltas.takeIf { it.size >= config.offsetMinPairs }?.toList()?.let { d ->
+            val m = median(d)
+            m.takeIf { abs(m) > config.maxDiscrepancyV && median(d.map { abs(it - m) }) <= config.offsetMaxMadV }
+        }
+        val off = offset
+        if (off != null && reportedOffset.let { it == null || abs(it - off) > config.offsetToleranceV }) {
+            reportedOffset = off
+            discrepancyStreak = 0
+            emit(ElectricalEventType.SYSTEMATIC_OFFSET, ElectricalSeverity.INFO, pairDeltas.size,
+                "El ATRV marca ${signed(off)} respecto de la ECU de forma estable (mediana de ${pairDeltas.size} pares independientes, " +
+                    "dispersión ${fmt(median(pairDeltas.map { abs(it - off) }))}). Mientras siga así, la ECU 0142 decide las alertas de " +
+                    "sobretensión y caída. No se corrige ningún valor: verifique con un multímetro en la batería cuál de las dos fuentes acierta.")
+        }
+        // Con desfase conocido, solo cuenta como discrepancia apartarse de el.
+        val disagrees = if (off != null) abs(-delta - off) > config.offsetToleranceV else abs(delta) > config.maxDiscrepancyV
+        discrepancyStreak = if (disagrees) discrepancyStreak + 1 else 0
         if (discrepancyStreak == config.discrepancyPairs) {
             emit(ElectricalEventType.SENSOR_DISCREPANCY, ElectricalSeverity.ADVISORY, discrepancyStreak,
-                "$discrepancyStreak pares independientes con ECU y ATRV separados más de ${fmt(config.maxDiscrepancyV)}: " +
+                "$discrepancyStreak pares independientes con ECU y ATRV separados más de " +
+                    (if (off != null) "${fmt(config.offsetToleranceV)} de su desfase habitual (${signed(off)})" else fmt(config.maxDiscrepancyV)) + ": " +
                     "ECU ${fmt(ecu.valueV)} (#${ecu.sampleId}), ATRV ${fmt(atrv.valueV)} (#${atrv.sampleId}), diferencia ${fmt(delta)}. " +
                     "Discrepancia entre sensores, no prueba de falla eléctrica.")
         }
@@ -354,5 +476,7 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
     companion object {
         fun otherOf(s: VoltageSource) = if (s == VoltageSource.ECU) VoltageSource.ATRV else VoltageSource.ECU
         fun fmt(v: Double) = String.format(Locale("es", "CO"), "%.2f V", v)
+        fun signed(v: Double) = String.format(Locale("es", "CO"), "%+.2f V", v)
+        private fun median(v: List<Double>) = v.sorted().let { if (it.size % 2 == 1) it[it.size / 2] else (it[it.size / 2 - 1] + it[it.size / 2]) / 2 }
     }
 }

@@ -44,29 +44,132 @@ class ElectricalMonitoringEngineTest {
         assertTrue(updates.events().none { it.type == ElectricalEventType.SENSOR_DISCREPANCY })
     }
 
-    @Test fun atrvOvervoltageIsNotSuppressedWhenEcuIsNormal() {
+    @Test fun atrvOvervoltageWithNormalEcuIsUncorroboratedNotCritical() {
         val e = ElectricalMonitoringEngine()
         val updates = (0 until 3).flatMap { i ->
             listOf(e.ecu(14.0, i * 5 * s), e.atrv(15.8 + i * 0.1, i * 5 * s + 200))
         }
         val types = updates.events().map { it.type }
-        assertTrue(types.containsAll(listOf(
-            ElectricalEventType.HIGH_VOLTAGE_ISOLATED, ElectricalEventType.OVERVOLTAGE_SUSTAINED, ElectricalEventType.OVERVOLTAGE_CRITICAL,
-        )))
-        val critical = updates.events().single { it.type == ElectricalEventType.OVERVOLTAGE_CRITICAL }
-        assertEquals(VoltageSource.ATRV, critical.source)
-        assertEquals(16.0, critical.valueV!!, 1e-9)
-        assertEquals(14.0, critical.otherV!!, 1e-9)
-        assertEquals(-2.0, critical.deltaV!!, 1e-9) // ECU menos ATRV
-        assertEquals(ElectricalSeverity.CRITICAL, e.alert?.severity)
+        // No se suprime: queda como evidencia y avisa, pero la ECU (prioritaria) no lo confirma.
+        assertTrue(types.containsAll(listOf(ElectricalEventType.HIGH_VOLTAGE_ISOLATED, ElectricalEventType.OVERVOLTAGE_UNCORROBORATED)))
+        assertTrue(ElectricalEventType.OVERVOLTAGE_CRITICAL !in types)
+        assertTrue(ElectricalEventType.OVERVOLTAGE_CONFIRMED !in types)
+        val u = updates.events().single { it.type == ElectricalEventType.OVERVOLTAGE_UNCORROBORATED }
+        assertEquals(VoltageSource.ATRV, u.source)
+        assertEquals(ElectricalSeverity.ADVISORY, u.severity)
+        assertEquals(14.0, u.otherV!!, 1e-9)
+        assertEquals(-1.9, u.deltaV!!, 1e-9) // ECU menos ATRV
+        assertEquals(ElectricalFlag.OVERVOLTAGE_UNCORROBORATED, e.row(10 * s + 300).flag)
+
+        // Sin la ECU para contrastar, el ATRV alto avisa con mas peso.
+        val alone = ElectricalMonitoringEngine()
+        val ev = listOf(alone.atrv(16.0, 0), alone.atrv(16.1, 5 * s), alone.atrv(16.2, 10 * s)).events()
+        assertEquals(ElectricalSeverity.WARNING, ev.single { it.type == ElectricalEventType.OVERVOLTAGE_UNCORROBORATED }.severity)
+        assertTrue(ev.none { it.type == ElectricalEventType.OVERVOLTAGE_CRITICAL })
+
+        // La ECU alta sin el ATRV que la acompane tambien es no corroborada, con peso de advertencia.
+        val ecuHigh = ElectricalMonitoringEngine()
+        val ecuEv = (0 until 2).flatMap { i -> listOf(ecuHigh.atrv(14.0, i * 5 * s), ecuHigh.ecu(15.6, i * 5 * s + 200)) }.events()
+        assertEquals(ElectricalSeverity.WARNING, ecuEv.single { it.type == ElectricalEventType.OVERVOLTAGE_UNCORROBORATED }.severity)
+    }
+
+    @Test fun confirmedByBothSourcesEscalatesToCritical() {
+        val e = ElectricalMonitoringEngine()
+        val ev = (0 until 3).flatMap { i -> listOf(e.ecu(15.6, i * 5 * s), e.atrv(15.7, i * 5 * s + 200)) }.events()
+        assertTrue(ev.any { it.type == ElectricalEventType.OVERVOLTAGE_CONFIRMED })
+        val c = ev.single { it.type == ElectricalEventType.OVERVOLTAGE_CRITICAL }
+        assertEquals(ElectricalSeverity.CRITICAL, c.severity)
         assertEquals(ElectricalFlag.OVERVOLTAGE_CRITICAL, e.row(10 * s + 300).flag)
+    }
+
+    /** ATRV y ECU leidos casi juntos cada 5 s; el ATRV marca la ECU + [offset] con algo de ruido. */
+    private fun ElectricalMonitoringEngine.trip(from: Long, pairs: Int, ecuV: (Int) -> Double, atrvV: (Int, Double) -> Double,
+                                                vehicle: VehicleSnapshot = VehicleSnapshot(rpm = 1500.0, speedKmh = 40.0)): List<ElectricalUpdate> =
+        (0 until pairs).flatMap { i ->
+            val t = from + i * 5 * s
+            val v = ecuV(i)
+            listOf(ecu(v, t, vehicle), atrv(atrvV(i, v), t + 120, vehicle))
+        }
+
+    /** Viaje real del 5 de diciembre, 15:04: ATRV 2,19 V por encima de la ECU en todo el recorrido. */
+    @Test fun december5SystematicOffsetIsDetectedAndNotAnOvervoltage() {
+        val e = ElectricalMonitoringEngine()
+        val noise = listOf(0.0, 0.1, -0.1, 0.05, -0.05)
+        val ups = e.trip(0, 300, { i -> 13.9 + noise[i % 5] }, { i, v -> v + 2.19 + noise[(i + 2) % 5] })
+        val ev = ups.events()
+        val offset = ev.single { it.type == ElectricalEventType.SYSTEMATIC_OFFSET }
+        assertEquals(ElectricalCategory.SENSOR_DISCREPANCY, offset.category)
+        assertEquals(ElectricalSeverity.INFO, offset.severity)
+        assertTrue(offset.message.contains("multímetro"))
+        assertEquals(2.19, e.offset!!, 0.1)
+        assertTrue(ev.none { it.type == ElectricalEventType.OVERVOLTAGE_CRITICAL || it.type == ElectricalEventType.OVERVOLTAGE_CONFIRMED })
+        // Solo los primeros ~30 s, antes de reconocer el desfase, avisan; despues nada mas.
+        val lastAdvisory = ev.filter { it.severity >= ElectricalSeverity.ADVISORY }.maxOf { it.at }
+        assertTrue(lastAdvisory <= offset.at)
+        assertNull(e.alert)
+        val row = e.row(300 * 5 * s)
+        assertEquals(ElectricalFlag.SENSOR_OFFSET, row.flag)
+        // Sin correccion: el CSV guarda lo que el adaptador contesto y voltage_v sigue siendo la ECU.
+        assertEquals(VoltageSource.ECU, row.source)
+        assertTrue(row.atrvV!! > 15.5)
+        assertEquals(row.ecuV!!, row.voltageV!!, 1e-9)
+    }
+
+    @Test fun withKnownOffsetAtrvLeavingItIsNotSuppressed() {
+        val e = ElectricalMonitoringEngine()
+        e.trip(0, 10, { 13.9 }, { _, v -> v + 2.2 })
+        // El ATRV se dispara a 18,5 V con la ECU quieta: se sale del desfase, avisa y es discrepancia.
+        val ev = e.trip(10 * 5 * s, 3, { 13.9 }, { _, _ -> 18.5 }).events().map { it.type }
+        assertTrue(ElectricalEventType.HIGH_VOLTAGE_ISOLATED in ev)
+        assertTrue(ElectricalEventType.OVERVOLTAGE_UNCORROBORATED in ev)
+        assertTrue(ElectricalEventType.SENSOR_DISCREPANCY in ev)
+
+        // La ECU sube y el ATRV sube con ella (mismo desfase): sobretension confirmada por ambas.
+        val c = ElectricalMonitoringEngine()
+        c.trip(0, 10, { 13.9 }, { _, v -> v + 2.2 })
+        val up = c.trip(10 * 5 * s, 3, { 15.8 }, { _, v -> v + 2.2 }).events().map { it.type }
+        assertTrue(ElectricalEventType.OVERVOLTAGE_CONFIRMED in up)
+        assertTrue(ElectricalEventType.OVERVOLTAGE_CRITICAL in up)
+
+        // La ECU sube y el ATRV no se mueve: la ECU sola, no corroborada.
+        val n = ElectricalMonitoringEngine()
+        n.trip(0, 10, { 13.9 }, { _, v -> v + 2.2 })
+        val alone = n.trip(10 * 5 * s, 2, { 15.8 }, { _, _ -> 16.1 }).events()
+        assertTrue(alone.none { it.type == ElectricalEventType.OVERVOLTAGE_CONFIRMED })
+        assertEquals(VoltageSource.ECU, alone.single { it.type == ElectricalEventType.OVERVOLTAGE_UNCORROBORATED }.source)
+    }
+
+    @Test fun noisyDifferencesAreNotASystematicOffset() {
+        val e = ElectricalMonitoringEngine()
+        val diffs = listOf(0.1, 1.5, -0.8, 2.0, 0.3, 1.2, -0.5, 0.9)
+        e.trip(0, 40, { 13.9 }, { i, v -> v + diffs[i % diffs.size] })
+        assertNull(e.offset)
+    }
+
+    @Test fun idleVoltageDropIsAnObservationForThermalCorrelation() {
+        val e = ElectricalMonitoringEngine()
+        val idle = VehicleSnapshot(rpm = 750.0, speedKmh = 0.0)
+        val ev = e.trip(0, 10, { i -> if (i < 6) 14.0 else 13.55 }, { _, v -> v + 2.2 }, idle).events()
+        val drop = ev.single { it.type == ElectricalEventType.IDLE_VOLTAGE_DROP }
+        assertEquals(ElectricalSeverity.INFO, drop.severity) // ni alerta ni notificacion
+        assertEquals(VoltageSource.ECU, drop.source)
+        assertTrue(drop.message.contains("no se atribuye"))
+        assertNull(e.alert)
+        assertEquals(listOf(drop), e.idleDropsBetween(0, 60 * s))
+        assertTrue(e.idleDropsBetween(60 * s, 120 * s).isEmpty())
+        assertEquals(ElectricalFlag.IDLE_VOLTAGE_DROP, e.row(46 * s).flag)
+
+        // La misma caida en movimiento no es de ralenti.
+        val m = ElectricalMonitoringEngine()
+        val moving = m.trip(0, 10, { i -> if (i < 6) 14.0 else 13.55 }, { _, v -> v + 2.2 }).events()
+        assertTrue(moving.none { it.type == ElectricalEventType.IDLE_VOLTAGE_DROP })
     }
 
     @Test fun bothSourcesHighAtOnceConfirmWithoutWaiting() {
         val e = ElectricalMonitoringEngine()
         e.ecu(15.4, 0)
         val u = e.atrv(15.3, 300)
-        assertEquals(ElectricalEventType.OVERVOLTAGE_SUSTAINED, u.events.single().type)
+        assertEquals(ElectricalEventType.OVERVOLTAGE_CONFIRMED, u.events.single().type)
     }
 
     @Test fun sustainedDiscrepancyAboveHalfVolt() {
@@ -105,7 +208,7 @@ class ElectricalMonitoringEngineTest {
         // Un fallo entre dos lecturas altas no suma ni reinicia: siguen siendo dos lecturas independientes seguidas.
         val f = ElectricalMonitoringEngine()
         val seq = listOf(f.atrv(15.6, 0), f.atrv(null, 5 * s), f.atrv(15.7, 10 * s)).events().map { it.type }
-        assertEquals(listOf(ElectricalEventType.HIGH_VOLTAGE_ISOLATED, ElectricalEventType.OVERVOLTAGE_SUSTAINED), seq)
+        assertEquals(listOf(ElectricalEventType.HIGH_VOLTAGE_ISOLATED, ElectricalEventType.OVERVOLTAGE_UNCORROBORATED), seq)
     }
 
     @Test fun crankingRunningAndEngineOff() {
@@ -146,6 +249,33 @@ class ElectricalMonitoringEngineTest {
         assertEquals(EngineState.RUNNING, ElectricalMonitoringEngine().updateEngine(800.0, null, 0))
     }
 
+    /**
+     * Repite las columnas electricas de un CSV real (THERMOGUARD_REPLAY_CSV): cada lectura independiente entra
+     * una vez, por su momento de adquisicion. Imprime el desfase, los eventos y las banderas resultantes.
+     */
+    @Test fun replayRealCsvIfProvided() {
+        val path = System.getenv("THERMOGUARD_REPLAY_CSV") ?: return
+        val lines = java.io.File(path).readLines()
+        val h = lines.first().split(',')
+        fun col(r: List<String>, n: String) = h.indexOf(n).takeIf { it >= 0 }?.let { r.getOrNull(it) }?.takeIf { it.isNotEmpty() }
+        fun ms(v: String?) = v?.let { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }
+        data class R(val t: Long, val src: VoltageSource, val v: Double, val raw: String, val vehicle: VehicleSnapshot)
+        val reads = linkedMapOf<Pair<VoltageSource, Long>, R>()
+        for (l in lines.drop(1)) {
+            val r = l.split(',')
+            val vehicle = VehicleSnapshot(col(r, "rpm")?.toDouble(), col(r, "speed_kmh")?.toDouble(), col(r, "coolant_temp_c")?.toDouble())
+            ms(col(r, "voltage_ecu_timestamp"))?.let { t -> col(r, "voltage_ecu_v")?.toDouble()?.let { reads.putIfAbsent(VoltageSource.ECU to t, R(t, VoltageSource.ECU, it, "", vehicle)) } }
+            ms(col(r, "voltage_atrv_timestamp"))?.let { t -> col(r, "voltage_atrv_v")?.toDouble()?.let { reads.putIfAbsent(VoltageSource.ATRV to t, R(t, VoltageSource.ATRV, it, col(r, "voltage_atrv_raw") ?: "", vehicle)) } }
+        }
+        val e = ElectricalMonitoringEngine()
+        val events = reads.values.sortedBy { it.t }.flatMap { e.onReading(it.src, it.raw, it.v, it.t, it.vehicle).events }
+        println("REPLAY_ELEC desfase=${e.offset} eventos=${events.groupingBy { it.type }.eachCount()}")
+        events.filter { it.severity >= ElectricalSeverity.ADVISORY || it.type == ElectricalEventType.SYSTEMATIC_OFFSET || it.type == ElectricalEventType.IDLE_VOLTAGE_DROP }
+            .forEach { println("REPLAY_ELEC #${it.id} ${it.type} ${it.severity} ${it.message}") }
+        assertTrue(events.none { it.type == ElectricalEventType.OVERVOLTAGE_CRITICAL } || e.offset == null)
+        assertTrue(reads.isNotEmpty())
+    }
+
     /** Caso real del 5 de diciembre: picos aislados de 16,3 V cada 4 min entre lecturas de 13,9 V. */
     @Test fun december5IsolatedSpikesFromEitherSource() {
         for (spiking in VoltageSource.entries) {
@@ -172,7 +302,8 @@ class ElectricalMonitoringEngineTest {
                 t += 5 * s
             }
             val types = all.map { it.type }.toSet()
-            assertTrue(spiking.name, ElectricalEventType.OVERVOLTAGE_SUSTAINED !in types)
+            assertTrue(spiking.name, ElectricalEventType.OVERVOLTAGE_CONFIRMED !in types)
+            assertTrue(spiking.name, ElectricalEventType.OVERVOLTAGE_UNCORROBORATED !in types)
             assertTrue(spiking.name, ElectricalEventType.OVERVOLTAGE_CRITICAL !in types)
             assertTrue(spiking.name, ElectricalEventType.SENSOR_DISCREPANCY !in types) // un solo par en desacuerdo
             assertTrue(spiking.name, ElectricalEventType.HIGH_VOLTAGE_INTERMITTENT in types)

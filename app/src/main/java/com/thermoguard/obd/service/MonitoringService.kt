@@ -448,6 +448,13 @@ class MonitoringService : Service() {
             event("FAN_CYCLE", "Probable ciclo del electroventilador (inferido, no confirmado): ${e.peakC.roundToInt()} → " +
                 "${e.minC.roundToInt()} °C en ${e.durationSec.roundToInt()} s, evidencia ${e.fan.evidence.label.lowercase()}", e.peakC)
         }
+        // Coincidencia temporal entre caida de voltaje en ralenti y recuperacion: se registra, no se atribuye.
+        val drops = electrical.idleDropsBetween(e.peakAt - 30_000, e.minAt)
+        if (drops.isNotEmpty()) {
+            event("VOLTAGE_DROP_RECOVERY", "${drops.size} caída(s) de voltaje en ralentí durante una recuperación térmica " +
+                "(${e.type.label.lowercase()}, ${e.peakC.roundToInt()} → ${e.minC.roundToInt()} °C). Eventos eléctricos " +
+                drops.joinToString { "#${it.id}" } + ". Coincidencia en el tiempo: no se atribuye al electroventilador.", e.peakC)
+        }
         if (collector != null) learn(VehicleThermalProfile.fanObservations(id, e, settings.thermal.warningFromC))
     }
 

@@ -16,6 +16,9 @@ data class ThermalIntelConfig(
     /** Tiempo minimo que un contexto candidato debe sostenerse para reemplazar al actual. */
     val contextHoldMs: Long = 8_000,
     val stationaryAfterMs: Long = 20_000,
+    /** Trafico lento: todas las velocidades de esta ventana a lo sumo [crawlMaxKmh]. */
+    val crawlMaxKmh: Double = 15.0,
+    val crawlWindowMs: Long = 45_000,
     val highLoadPct: Double = 60.0,
     val lowLoadPct: Double = 30.0,
     val warmFromC: Double = 80.0,
@@ -24,6 +27,8 @@ data class ThermalIntelConfig(
     val recoveryMinPeakC: Double = 85.0,
     val recoveryReRiseC: Double = 2.0,
     val recoveryFlatCloseMs: Long = 120_000,
+    /** Recuperacion sin superar esta velocidad: LOW_SPEED_THERMAL_RECOVERY. */
+    val lowSpeedRecoveryKmh: Double = 5.0,
     // Ciclo probable del electroventilador
     val fanMinPeakC: Double = 90.0,
     val fanStoppedBeforePeakMs: Long = 30_000,
@@ -49,7 +54,7 @@ enum class DrivingContext(val label: String, val short: String) {
     ENGINE_OFF("Motor apagado", "Apagado"),
     WARMING_UP("Motor calentando", "Calent."),
     STATIONARY_IDLE("Detenido en ralentí", "Ralentí"),
-    STOP_AND_GO("Tráfico con paradas", "Tráfico"),
+    STOP_AND_GO("Tráfico lento o con paradas", "Tráfico"),
     LOW_LOAD_DRIVING("Conducción con carga baja", "Carga baja"),
     NORMAL_DRIVING("Conducción normal", "Normal"),
     HIGH_LOAD_DRIVING("Motor bajo carga elevada", "Carga alta"),
@@ -60,6 +65,8 @@ enum class DrivingContext(val label: String, val short: String) {
 enum class RecoveryType(val label: String) {
     PASSIVE_COOLING("En movimiento"),
     PROBABLE_FAN_COOLING("Probable ventilador en ralentí"),
+    /** A 5 km/h o menos sin cumplir los criterios del ventilador: la causa no se atribuye. */
+    LOW_SPEED_THERMAL_RECOVERY("A baja velocidad, causa sin atribuir"),
     MIXED_COOLING("Mixta"),
     UNDETERMINED("Indeterminada"),
 }
@@ -129,6 +136,7 @@ data class RecoveryCounts(
     val passive: Int = 0,
     val fan: Int = 0,
     val mixed: Int = 0,
+    val lowSpeed: Int = 0,
     val undetermined: Int = 0,
     val maxDropC: Double? = null,
     val avgDurationSec: Double? = null,
@@ -226,6 +234,11 @@ class DrivingContextEngine(private val cfg: ThermalIntelConfig = ThermalIntelCon
             window.first().t <= s.t - cfg.stationaryAfterMs) return DrivingContext.STATIONARY_IDLE
         val speeds90 = window.mapNotNull { it.speedKmh }
         if (speeds90.isNotEmpty() && speeds90.min() <= 3 && speeds90.max() >= 15 && speeds90.average() < 25) {
+            return DrivingContext.STOP_AND_GO
+        }
+        // Velocidad persistentemente baja (avance a paso de trafico): no es conduccion normal.
+        val crawl = last(cfg.crawlWindowMs).mapNotNull { it.speedKmh }
+        if (window.first().t <= s.t - cfg.crawlWindowMs && crawl.isNotEmpty() && crawl.max() <= cfg.crawlMaxKmh) {
             return DrivingContext.STOP_AND_GO
         }
         if (speed <= cfg.stoppedKmh) return DrivingContext.STATIONARY_IDLE
@@ -330,8 +343,12 @@ class ThermalRecoveryEngine(private val cfg: ThermalIntelConfig = ThermalIntelCo
         val speeds = during.mapNotNull { it.s.speedKmh }
         val rpms = window.mapNotNull { it.s.rpm }
         val loads = window.mapNotNull { it.s.loadPct }
+        // Cortada despues de que el descenso ya se habia asentado: el descenso es valido, pero la calidad
+        // queda parcial (un corte nunca alimenta el aprendizaje del ventilador).
+        val settled = interrupted && (buffer.lastOrNull()?.s?.t ?: tr.s.t) - tr.s.t >= cfg.fanMinDropDurationMs
         val quality = when {
-            interrupted || gaps || during.size < 3 -> SampleQuality.BAD
+            (interrupted && !settled) || gaps || during.size < 3 -> SampleQuality.BAD
+            settled -> SampleQuality.PARTIAL
             during.any { it.s.speedKmh == null || it.s.rpm == null } -> SampleQuality.PARTIAL
             else -> SampleQuality.GOOD
         }
@@ -377,6 +394,7 @@ class ThermalRecoveryEngine(private val cfg: ThermalIntelConfig = ThermalIntelCo
             quality == SampleQuality.BAD || during.size < 4 -> RecoveryType.UNDETERMINED
             fan.inferred -> RecoveryType.PROBABLE_FAN_COOLING
             movingFrac >= 0.8 -> RecoveryType.PASSIVE_COOLING
+            speeds.isNotEmpty() && speeds.max() <= cfg.lowSpeedRecoveryKmh -> RecoveryType.LOW_SPEED_THERMAL_RECOVERY
             stoppedFrac >= 0.9 -> RecoveryType.UNDETERMINED
             else -> RecoveryType.MIXED_COOLING
         }
@@ -532,6 +550,7 @@ class ThermalIntelligence(
         passive = events.count { it.type == RecoveryType.PASSIVE_COOLING },
         fan = fanCount(),
         mixed = events.count { it.type == RecoveryType.MIXED_COOLING },
+        lowSpeed = events.count { it.type == RecoveryType.LOW_SPEED_THERMAL_RECOVERY },
         undetermined = events.count { it.type == RecoveryType.UNDETERMINED },
         maxDropC = events.maxOfOrNull { it.dropC },
         avgDurationSec = events.takeIf { it.isNotEmpty() }?.map { it.durationSec }?.average(),

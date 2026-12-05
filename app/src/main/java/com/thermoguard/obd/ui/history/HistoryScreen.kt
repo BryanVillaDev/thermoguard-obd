@@ -307,7 +307,7 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
                     Column(Modifier.padding(16.dp)) {
                         Text("VOLTAJE EN LA SESIÓN (ECU Y ADAPTADOR)", color = Tg.TextSecondary, style = LabelCaps)
                         Spacer(Modifier.height(8.dp))
-                        ElectricalChart(d.samples, d.electrical)
+                        ElectricalChart(d.samples, d.electrical, d.thermal)
                     }
                 }
             }
@@ -537,6 +537,13 @@ private fun Legend() {
         LegendItem(Tg.Orange, "Aviso")
         LegendItem(Tg.Grey, "Desconexión")
     }
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        LegendItem(Tg.Teal.copy(alpha = 0.3f), "Recuperación")
+        LegendItem(Tg.Cold.copy(alpha = 0.3f), "A baja velocidad")
+        LegendItem(Tg.Orange.copy(alpha = 0.3f), "Anomalía en ralentí")
+    }
+    Text("Triángulos arriba: eventos eléctricos, en el mismo eje de tiempo que la gráfica de voltaje.",
+        color = Tg.TextSecondary, style = MaterialTheme.typography.labelSmall)
 }
 
 @Composable
@@ -567,6 +574,9 @@ private fun SessionChart(d: Detail, modifier: Modifier) {
         val vMax = maxOf(120.0, speeds.maxOrNull() ?: 0.0)
         fun x(t: Long) = left + (t - t0).toFloat() / (t1 - t0) * w
         fun y(c: Double) = (h * (1 - (c - yMin) / (yMax - yMin))).toFloat()
+
+        // Recuperaciones termicas y anomalias en ralenti: mismas franjas que en la grafica electrica.
+        thermalBands(d.thermal, t0, t1, ::x, h)
 
         // Calentamiento con el vehiculo detenido
         d.episodes.forEach { e ->
@@ -602,6 +612,9 @@ private fun SessionChart(d: Detail, modifier: Modifier) {
             drawLine(col.copy(alpha = 0.6f), Offset(xx, 0f), Offset(xx, h), 1.dp.toPx())
             drawCircle(col, 4.dp.toPx(), Offset(xx, e.coolantC?.let(::y) ?: 4.dp.toPx()))
         }
+
+        // Marcadores electricos arriba, en el mismo eje de tiempo que la grafica de voltaje.
+        electricalTicks(d.electrical, t0, t1, ::x)
 
         // Eje de tiempo
         drawLine(Tg.TextSecondary.copy(alpha = 0.4f), Offset(left, h), Offset(size.width, h), 1f)
