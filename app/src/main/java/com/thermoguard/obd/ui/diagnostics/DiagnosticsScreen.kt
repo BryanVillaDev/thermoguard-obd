@@ -119,6 +119,21 @@ fun DiagnosticsScreen() {
             Note("La temperatura del ATF no es OBD-II estándar: se lee con el identificador 1E1C de Mazda (modo 22, solo lectura). Su fórmula no está confirmada para este modelo: compárala con un escáner antes de confiar en el número.")
             Note("El OBD-II genérico no informa las RPM del electroventilador, la presión ni el nivel de aceite, ni el nivel de refrigerante.")
         }
+
+        Card("Parámetros de fabricante") {
+            Note(com.thermoguard.obd.core.obd.ManufacturerPids.VEHICLE + ". Solo lectura; nada sin identificador verificado.")
+            com.thermoguard.obd.core.obd.ManufacturerPids.MAZDA_BL.forEachIndexed { i, p ->
+                if (i > 0) RowDivider()
+                val color = if (p.command != null) Tg.Yellow else Tg.TextSecondary
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(p.name, color = Tg.Text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Text(p.status.label, color = color, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text(p.note, color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
     }
 }
 

@@ -7,16 +7,15 @@ import com.thermoguard.obd.core.thermal.ThermalStatus
 /** Gravedad de la alerta. El orden importa: un nivel mayor interrumpe el cooldown. */
 enum class AlertLevel { NONE, INFO, WARNING, MONITORING_LOST, CRITICAL }
 
-enum class AlertReason { NONE, ELEVATED, WARNING_TEMP, RAPID_RISE, IDLE_ANOMALY, MONITORING_LOST, CRITICAL_TEMP, FAN_MISSED }
+enum class AlertReason { NONE, ELEVATED, WARNING_TEMP, RAPID_RISE, IDLE_ANOMALY, MONITORING_LOST, CRITICAL_TEMP }
 
 object AlertMessages {
     const val WARNING = "Temperatura elevada. Busca un lugar seguro para detenerte si continúa aumentando"
     const val CRITICAL = "Temperatura crítica. Detente en un lugar seguro y apaga el motor."
-    const val IDLE_ANOMALY = "Incremento térmico anormal en ralentí. Posible problema de refrigeración."
+    const val IDLE_ANOMALY = "Incremento térmico sostenido en ralentí. Posible anomalía de refrigeración."
     const val RAPID_RISE = "Incremento rápido de temperatura. Vigila el indicador y busca dónde detenerte."
     const val MONITORING_LOST = "Monitorización perdida: sin lecturas válidas de temperatura."
     const val ELEVATED = "Temperatura por encima del rango de referencia."
-    const val FAN_MISSED = "No se detectó la bajada habitual del electroventilador. Posible problema de refrigeración: busca dónde detenerte."
 
     fun forReason(r: AlertReason): String = when (r) {
         AlertReason.NONE -> ""
@@ -26,7 +25,6 @@ object AlertMessages {
         AlertReason.IDLE_ANOMALY -> IDLE_ANOMALY
         AlertReason.MONITORING_LOST -> MONITORING_LOST
         AlertReason.CRITICAL_TEMP -> CRITICAL
-        AlertReason.FAN_MISSED -> FAN_MISSED
     }
 }
 
@@ -64,8 +62,12 @@ class AlertPolicy(
         ackLevel = AlertLevel.NONE; ackUntil = Long.MIN_VALUE / 2; current = AlertDecision()
     }
 
-    /** [fanMiss]: el detector de ciclos del electroventilador sospecha que no arranco (inferencia). */
-    fun classify(s: ThermalStatus, fanMiss: Boolean = false): Pair<AlertLevel, AlertReason> {
+    /**
+     * Critico y advertencia salen de la temperatura real, sin suavizado y sin mirar el contexto de
+     * conduccion: subir una montaña nunca baja la gravedad. [ThermalStatus.idleAnomaly] lo pone el
+     * detector de ralenti.
+     */
+    fun classify(s: ThermalStatus): Pair<AlertLevel, AlertReason> {
         // Solo hay "perdida" si alguna vez hubo dato: al arrancar no se alarma mientras conecta.
         val lost = s.lastValidAt != null && (s.ageMs ?: 0) > config.lostAfterMs
         return when {
@@ -74,7 +76,6 @@ class AlertPolicy(
             s.state == ThermalState.CRITICAL || s.lastLevel == ThermalState.CRITICAL && !s.state.isTemperatureLevel ->
                 AlertLevel.CRITICAL to AlertReason.CRITICAL_TEMP
             s.state == ThermalState.WARNING -> AlertLevel.WARNING to AlertReason.WARNING_TEMP
-            fanMiss -> AlertLevel.WARNING to AlertReason.FAN_MISSED
             s.idleAnomaly -> AlertLevel.WARNING to AlertReason.IDLE_ANOMALY
             s.rapidRise -> AlertLevel.WARNING to AlertReason.RAPID_RISE
             s.state == ThermalState.ELEVATED -> AlertLevel.INFO to AlertReason.ELEVATED
@@ -82,10 +83,10 @@ class AlertPolicy(
         }
     }
 
-    fun evaluate(s: ThermalStatus, now: Long, fanMiss: Boolean = false): AlertDecision {
-        val (level, reason) = classify(s, fanMiss)
-        // La sospecha de ventilador es una condicion nueva: suena aunque otra advertencia este en cooldown.
-        val newFanMiss = reason == AlertReason.FAN_MISSED && current.reason != AlertReason.FAN_MISSED
+    fun evaluate(s: ThermalStatus, now: Long): AlertDecision {
+        val (level, reason) = classify(s)
+        // La anomalia en ralenti es una condicion nueva: suena aunque otra advertencia este en cooldown.
+        val newIdle = reason == AlertReason.IDLE_ANOMALY && current.reason != AlertReason.IDLE_ANOMALY
         var fire = false
         if (level > lastFiredLevel) {
             fire = level >= AlertLevel.WARNING
@@ -95,7 +96,7 @@ class AlertPolicy(
         } else if (level < lastFiredLevel) {
             // Bajo de gravedad: se rearma para que una nueva subida vuelva a sonar.
             lastFiredLevel = level
-        } else if (level >= AlertLevel.WARNING && (now - lastFiredAt >= cooldownMs || newFanMiss) && now >= ackUntil) {
+        } else if (level >= AlertLevel.WARNING && (now - lastFiredAt >= cooldownMs || newIdle) && now >= ackUntil) {
             fire = true
             lastFiredAt = now
         }

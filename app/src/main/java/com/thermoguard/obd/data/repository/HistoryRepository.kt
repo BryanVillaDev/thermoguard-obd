@@ -60,6 +60,19 @@ fun findIdleHeatEpisodes(samples: List<SampleEntity>): List<IdleEpisode> {
     return out
 }
 
+data class TripComparison(
+    val session: SessionEntity,
+    val highLoadC: Double?,
+    val highLoadMaxC: Double?,
+    val normalC: Double?,
+    val trafficC: Double?,
+    val idleC: Double?,
+    val idleFanRecoveries: Int,
+    val avgIdleRecoverySec: Double?,
+    val passiveRecoveries: Int,
+    val anomalies: Int,
+)
+
 class HistoryRepository(private val dao: SessionDao) {
 
     fun sessions(): Flow<List<SessionEntity>> = dao.observeAll()
@@ -69,6 +82,37 @@ class HistoryRepository(private val dao: SessionDao) {
     suspend fun samples(id: Long): List<SampleEntity> = withContext(Dispatchers.IO) { dao.samples(id) }
 
     suspend fun events(id: Long): List<EventEntity> = withContext(Dispatchers.IO) { dao.events(id) }
+
+    suspend fun thermalEvents(id: Long): List<com.thermoguard.obd.data.database.ThermalEventEntity> =
+        withContext(Dispatchers.IO) { dao.thermalEvents(id) }
+
+    suspend fun contextSummary(id: Long): List<com.thermoguard.obd.data.database.ContextSummary> =
+        withContext(Dispatchers.IO) { dao.contextSummary(id) }
+
+    /** Fila de comparacion entre viajes: temperatura media por contexto y recuperaciones en ralenti. */
+    suspend fun comparison(sessions: List<SessionEntity>): List<TripComparison> = withContext(Dispatchers.IO) {
+        sessions.mapNotNull { s ->
+            val ctx = dao.contextSummary(s.id).associateBy { it.context }
+            if (ctx.isEmpty()) return@mapNotNull null
+            val ev = dao.thermalEvents(s.id)
+            val fan = ev.filter { it.type == "PROBABLE_FAN_COOLING" }
+            TripComparison(
+                session = s,
+                highLoadC = ctx["HIGH_LOAD_DRIVING"]?.avgC,
+                highLoadMaxC = ctx["HIGH_LOAD_DRIVING"]?.maxC,
+                normalC = listOfNotNull(ctx["NORMAL_DRIVING"], ctx["LOW_LOAD_DRIVING"]).let { l ->
+                    val n = l.sumOf { it.samples }
+                    if (n == 0) null else l.sumOf { (it.avgC ?: 0.0) * it.samples } / n
+                },
+                trafficC = ctx["STOP_AND_GO"]?.avgC,
+                idleC = ctx["STATIONARY_IDLE"]?.avgC,
+                idleFanRecoveries = fan.size,
+                avgIdleRecoverySec = fan.takeIf { it.isNotEmpty() }?.map { it.durationSec }?.average(),
+                passiveRecoveries = ev.count { it.type == "PASSIVE_COOLING" },
+                anomalies = ev.count { it.type == "IDLE_ANOMALY" },
+            )
+        }
+    }
 
     suspend fun delete(id: Long) = withContext(Dispatchers.IO) { dao.delete(id) }
 

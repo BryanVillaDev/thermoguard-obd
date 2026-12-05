@@ -10,7 +10,9 @@ import java.util.Locale
 object CsvExporter {
 
     const val HEADER =
-        "timestamp,coolant_temp_c,rpm,speed_kmh,engine_load_pct,voltage_v,thermal_trend_c_min,thermal_state,data_quality,atf_temp_c,idle_total_s,idle_streak_s,distance_km,voltage_flag"
+        "timestamp,coolant_temp_c,rpm,speed_kmh,engine_load_pct,voltage_v,thermal_trend_c_min,thermal_state,data_quality,atf_temp_c,idle_total_s,idle_streak_s,distance_km,voltage_flag," +
+            "driving_context,engine_running,idle_duration_s,thermal_trend_30s,thermal_trend_60s,thermal_recovery_type," +
+            "fan_cycle_inferred,fan_inference_evidence,fan_requested_duty_pct,predicted_temp_60s,thermal_anomaly"
 
     fun toCsv(samples: List<SampleEntity>, zone: ZoneId = ZoneId.systemDefault()): String =
         buildString {
@@ -29,7 +31,19 @@ object CsvExporter {
                 append(num(s.idleTotalSec, 0)).append(',')
                 append(num(s.idleStreakSec, 0)).append(',')
                 append(num(s.distanceKm, 2)).append(',')
-                append(s.voltageFlag?.let(::text).orEmpty()).append('\n')
+                append(s.voltageFlag?.let(::text).orEmpty()).append(',')
+                append(s.drivingContext?.let(::text).orEmpty()).append(',')
+                append(flag(s.engineRunning)).append(',')
+                // Duracion de la detencion actual (0 en movimiento); vacio si no se sabe si el motor estaba encendido.
+                append(if (s.engineRunning == null) "" else num(s.idleStreakSec, 0)).append(',')
+                append(num(s.trend30, 2)).append(',')
+                append(num(s.trend60, 2)).append(',')
+                append(s.recoveryType?.let(::text).orEmpty()).append(',')
+                append(flag(s.fanCycleInferred)).append(',')
+                append(s.fanEvidence?.takeIf { s.fanCycleInferred != null }?.let(::text).orEmpty()).append(',')
+                append(num(s.fanDutyPct, 0)).append(',')
+                append(num(s.predicted60, 1)).append(',')
+                append(flag(s.thermalAnomaly)).append('\n')
             }
         }
 
@@ -38,6 +52,8 @@ object CsvExporter {
 
     private fun num(v: Double?, decimals: Int): String =
         if (v == null || v.isNaN()) "" else String.format(Locale.US, "%.${decimals}f", v)
+
+    private fun flag(v: Boolean?): String = when (v) { null -> ""; true -> "1"; false -> "0" }
 
     private fun text(v: String): String =
         if (v.any { it == ',' || it == '"' || it == '\n' }) "\"" + v.replace("\"", "\"\"") + "\"" else v

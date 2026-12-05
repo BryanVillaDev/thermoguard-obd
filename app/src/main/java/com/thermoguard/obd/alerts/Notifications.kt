@@ -121,7 +121,6 @@ object Notifications {
             lost -> "Monitorización perdida"
             d.reason == AlertReason.IDLE_ANOMALY -> "Anomalía térmica en ralentí"
             d.reason == AlertReason.RAPID_RISE -> "Subida rápida de temperatura"
-            d.reason == AlertReason.FAN_MISSED -> "Posible fallo del electroventilador"
             else -> "Temperatura elevada"
         }
         val message = d.message.ifBlank { AlertMessages.forReason(d.reason) }

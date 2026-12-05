@@ -4,6 +4,7 @@ import com.thermoguard.obd.alerts.Notifications
 import com.thermoguard.obd.core.alerts.AlertLevel
 import com.thermoguard.obd.core.obd.Metric
 import com.thermoguard.obd.core.telemetry.Availability
+import com.thermoguard.obd.core.thermal.DrivingContext
 import com.thermoguard.obd.core.thermal.ThermalState
 import com.thermoguard.obd.data.repository.MonitorState
 import java.util.Locale
@@ -58,8 +59,15 @@ data class OverlayModel(
             val t = s.thermal
             val c = t.currentC
             val noData = c == null || t.isStale || t.state == ThermalState.SENSOR_UNAVAILABLE || t.state == ThermalState.CONNECTION_LOST
+            val i = s.insight
+            val toWarning = i.prediction?.secondsToWarning?.takeIf { it <= 180 }
             val label = when {
                 noData && c != null -> "Desactualizado, últ. ${c.roundToInt()}°"
+                noData -> Notifications.stateLabel(t.state)
+                i.idle.anomaly -> "Alerta térmica en ralentí"
+                toWarning != null -> "${i.prediction!!.warningC.roundToInt()} °C en ~${(toWarning / 10).roundToInt() * 10} s si sigue"
+                (i.trend30 ?: 0.0) >= 2.0 -> "Temperatura en aumento"
+                i.context != DrivingContext.UNKNOWN -> Notifications.stateLabel(t.state) + " · " + i.context.short
                 else -> Notifications.stateLabel(t.state)
             }
             val cells = buildList {

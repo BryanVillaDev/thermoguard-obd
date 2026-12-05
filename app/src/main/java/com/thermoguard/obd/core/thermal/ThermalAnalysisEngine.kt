@@ -201,9 +201,6 @@ class ThermalAnalysisEngine(var config: ThermalConfig = ThermalConfig()) {
         val rapid = !stale && current != null && tr != null && reachedWarm &&
             current > config.rapidRiseMinTempC && tr > config.rapidRiseRateCPerMin
         val idleFor = idleSince?.let { now - it } ?: 0L
-        val idleAnom = !stale && current != null && tr != null && isIdle() &&
-            idleFor >= config.minTrendSpanSec * 1000L &&
-            current > config.idleAnomalyTempC && tr > config.idleAnomalyRateCPerMin
 
         status = ThermalStatus(
             state = state,
@@ -226,7 +223,8 @@ class ThermalAnalysisEngine(var config: ThermalConfig = ThermalConfig()) {
             idleAvgC = if (idleN > 0) idleSum / idleN else null,
             movingAvgC = if (movingN > 0) movingSum / movingN else null,
             rapidRise = rapid,
-            idleAnomaly = idleAnom,
+            // Lo decide IdleThermalAnomalyDetector (contexto, tendencia robusta y recuperacion); el servicio lo combina.
+            idleAnomaly = false,
         )
         return status
     }

@@ -59,6 +59,19 @@ data class SampleEntity(
     val distanceKm: Double? = null,
     /** v5. Calidad de la lectura de voltaje (ReadingFlag): OK, ISOLATED_GLITCH, INTERMITTENT, SUSTAINED. */
     val voltageFlag: String? = null,
+    /** v6. Analisis termico: contexto de conduccion, tendencias robustas, recuperacion e inferencia del ventilador. */
+    val drivingContext: String? = null,
+    val engineRunning: Boolean? = null,
+    val trend30: Double? = null,
+    val trend60: Double? = null,
+    /** Se completa al cerrar la recuperacion que contiene esta muestra. */
+    val recoveryType: String? = null,
+    val fanCycleInferred: Boolean? = null,
+    val fanEvidence: String? = null,
+    /** Orden de la PCM al ventilador: sin PID verificado para el Mazda 3 BL, siempre vacio por ahora. */
+    val fanDutyPct: Double? = null,
+    val predicted60: Double? = null,
+    val thermalAnomaly: Boolean? = null,
 )
 
 @Entity(
@@ -76,6 +89,49 @@ data class EventEntity(
     val coolantC: Double? = null,
 )
 
+/** v6. Recuperaciones termicas y anomalias en ralenti, con inicio y fin. */
+@Entity(
+    tableName = "thermal_events",
+    foreignKeys = [ForeignKey(entity = SessionEntity::class, parentColumns = ["id"], childColumns = ["sessionId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("sessionId")],
+)
+data class ThermalEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: Long,
+    val startedAt: Long,
+    val endedAt: Long,
+    /** RecoveryType o IDLE_ANOMALY. */
+    val type: String,
+    val startC: Double?,
+    val peakC: Double?,
+    val minC: Double?,
+    val dropC: Double?,
+    val durationSec: Double,
+    val coolRateCPerMin: Double?,
+    val avgSpeedKmh: Double?,
+    val avgRpm: Double?,
+    val avgLoadPct: Double?,
+    val loadRangePct: Double?,
+    val context: String?,
+    val quality: String?,
+    val fanEvidence: String?,
+)
+
+/** v6. Observaciones del aprendizaje termico (solo sesiones reales). */
+@Entity(
+    tableName = "thermal_observations",
+    foreignKeys = [ForeignKey(entity = SessionEntity::class, parentColumns = ["id"], childColumns = ["sessionId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("sessionId")],
+)
+data class ThermalObservationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: Long,
+    val at: Long,
+    val kind: String,
+    val context: String?,
+    val value: Double,
+)
+
 @Dao
 interface SessionDao {
     @Insert suspend fun insert(s: SessionEntity): Long
@@ -91,9 +147,30 @@ interface SessionDao {
     @Insert suspend fun insertEvent(e: EventEntity)
     @Query("SELECT * FROM events WHERE sessionId = :id ORDER BY timestamp") suspend fun events(id: Long): List<EventEntity>
     @Query("SELECT COUNT(*) FROM events WHERE sessionId = :id AND type = :type") suspend fun countEvents(id: Long, type: String): Int
+
+    @Insert suspend fun insertThermalEvent(e: ThermalEventEntity)
+    @Query("SELECT * FROM thermal_events WHERE sessionId = :id ORDER BY startedAt") suspend fun thermalEvents(id: Long): List<ThermalEventEntity>
+    @Query("SELECT * FROM thermal_events WHERE sessionId IN (:ids) ORDER BY startedAt") suspend fun thermalEventsOf(ids: List<Long>): List<ThermalEventEntity>
+
+    /** Marca las muestras de una recuperacion ya cerrada (la clasificacion se conoce al final). */
+    @Query("UPDATE samples SET recoveryType = :type, fanCycleInferred = :fan, fanEvidence = :evidence WHERE sessionId = :id AND timestamp BETWEEN :from AND :to")
+    suspend fun tagRecovery(id: Long, from: Long, to: Long, type: String, fan: Boolean, evidence: String?)
+
+    @Insert suspend fun insertObservations(o: List<ThermalObservationEntity>)
+    @Query("SELECT o.* FROM thermal_observations o JOIN sessions s ON s.id = o.sessionId WHERE s.simulated = 0")
+    suspend fun observations(): List<ThermalObservationEntity>
+
+    /** Resumen por contexto para comparar viajes: minutos y mediana aproximada (promedio) del refrigerante. */
+    @Query("SELECT drivingContext AS context, COUNT(*) AS samples, AVG(coolantC) AS avgC, MAX(coolantC) AS maxC FROM samples WHERE sessionId = :id AND drivingContext IS NOT NULL AND coolantC IS NOT NULL GROUP BY drivingContext")
+    suspend fun contextSummary(id: Long): List<ContextSummary>
 }
 
-@Database(entities = [SessionEntity::class, SampleEntity::class, EventEntity::class], version = 5, exportSchema = true)
+data class ContextSummary(val context: String, val samples: Int, val avgC: Double?, val maxC: Double?)
+
+@Database(
+    entities = [SessionEntity::class, SampleEntity::class, EventEntity::class, ThermalEventEntity::class, ThermalObservationEntity::class],
+    version = 6, exportSchema = true,
+)
 abstract class ThermoGuardDatabase : RoomDatabase() {
     abstract fun sessions(): SessionDao
 
@@ -102,10 +179,27 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
 
         fun get(context: Context): ThermoGuardDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ThermoGuardDatabase::class.java, "thermoguard.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .addCallback(closeOrphans)
                 .build().also { instance = it }
         }
+
+        /** Solo agrega columnas y tablas: el historial anterior queda intacto (columnas nuevas en null). */
+        val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                listOf(
+                    "drivingContext TEXT", "engineRunning INTEGER", "trend30 REAL", "trend60 REAL", "recoveryType TEXT",
+                    "fanCycleInferred INTEGER", "fanEvidence TEXT", "fanDutyPct REAL", "predicted60 REAL", "thermalAnomaly INTEGER",
+                ).forEach { db.execSQL("ALTER TABLE samples ADD COLUMN $it") }
+                db.execSQL(CREATE_THERMAL_EVENTS)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_thermal_events_sessionId` ON `thermal_events` (`sessionId`)")
+                db.execSQL(CREATE_THERMAL_OBSERVATIONS)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_thermal_observations_sessionId` ON `thermal_observations` (`sessionId`)")
+            }
+        }
+
+        private const val CREATE_THERMAL_EVENTS = "CREATE TABLE IF NOT EXISTS `thermal_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER NOT NULL, `type` TEXT NOT NULL, `startC` REAL, `peakC` REAL, `minC` REAL, `dropC` REAL, `durationSec` REAL NOT NULL, `coolRateCPerMin` REAL, `avgSpeedKmh` REAL, `avgRpm` REAL, `avgLoadPct` REAL, `loadRangePct` REAL, `context` TEXT, `quality` TEXT, `fanEvidence` TEXT, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+        private const val CREATE_THERMAL_OBSERVATIONS = "CREATE TABLE IF NOT EXISTS `thermal_observations` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `at` INTEGER NOT NULL, `kind` TEXT NOT NULL, `context` TEXT, `value` REAL NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
 
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {

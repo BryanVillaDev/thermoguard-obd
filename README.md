@@ -44,6 +44,48 @@ Cada lectura cruda de voltaje (`0142` de la ECU o `ATRV` del adaptador, cada una
 
 El CSV graba una fila cada 2 s y el voltaje se lee cada 5 s, así que una sola lectura mala aparece en 2 o 3 filas seguidas: la clasificación se hace sobre la lectura, no sobre las filas.
 
+## Análisis térmico (contexto, recuperaciones y electroventilador)
+
+Es un motor estadístico determinista y explicable, sin aprendizaje automático. Todos los parámetros son valores iniciales configurables en `ThermalIntelConfig`; ninguno es una especificación de Mazda.
+
+- **Contexto de conducción** (`DrivingContextEngine`). Clasifica el momento con velocidad, RPM, carga, refrigerante y su historial reciente. Usa ventanas de tiempo e histéresis: un contexto nuevo debe sostenerse 8 s, salvo motor apagado o sin datos. No deduce pendientes solo por RPM o carga: "carga alta" no afirma que sea una subida. Los contextos posibles son:
+  - motor apagado;
+  - calentando;
+  - detenido en ralentí;
+  - tráfico con paradas;
+  - carga baja, normal o carga alta;
+  - recuperación en movimiento;
+  - sin datos.
+- **Recuperaciones térmicas** (`ThermalRecoveryEngine`). Cada bajada de al menos 3 °C desde un pico de 85 °C o más queda como evento. Registra:
+  - temperatura inicial, pico y mínimo;
+  - duración y velocidad de enfriamiento;
+  - velocidad, RPM y carga promedio;
+  - variación de carga;
+  - contexto y calidad de las muestras.
+
+  Se clasifica en movimiento, probable ventilador en ralentí, mixta o indeterminada. Una bajada de temperatura por sí sola nunca se atribuye al ventilador.
+- **Ciclo probable del electroventilador** (`FanCycleInferenceEngine`). Exige todo lo siguiente:
+  - motor encendido y 0 km/h;
+  - al menos 30 s detenido antes del pico;
+  - RPM y carga estables;
+  - pico de más de 90 °C;
+  - descenso de al menos 3 °C sostenido 20 s, sin moverse y sin huecos en la telemetría.
+
+  Si el auto arranca, cambia la carga, se apaga el motor o se pierde la conexión, el ciclo se invalida. El nivel de evidencia (insuficiente, baja, moderada o alta) no es una probabilidad. Un ciclo nunca se marca como confirmado.
+- **Anomalía en ralentí** (`IdleThermalAnomalyDetector`). Se activa con el auto detenido, 100 °C o más y una tendencia robusta de más de 2 °C/min sostenida 30 s. También si pasa 60 s sin recuperarse por encima de 103 °C (o del pico habitual aprendido más 2 °C, si es menor). Muestra "Incremento térmico sostenido en ralentí. Posible anomalía de refrigeración". No espera a que se complete un ciclo y no diagnostica el ventilador.
+- **Predicción** (`ThermalPredictor`). Calcula la pendiente de Theil-Sen en los últimos 60 s y la proyecta a 30 y 60 s, con el tiempo estimado hasta 105 y 110 °C. Solo se muestra con una subida sostenida y un contexto, una velocidad y una carga estables. Es una estimación: no reemplaza las alertas por temperatura real.
+- **Perfil aprendido** (`VehicleThermalProfile`, en Room). Guarda mediana, P10, P50, P90, P95 y MAD de:
+  - la temperatura por contexto, en bloques de 60 s limpios;
+  - la subida en ralentí;
+  - los picos y valles de los ciclos probables;
+  - la duración y velocidad de las recuperaciones.
+
+  La referencia del ventilador aparece con 5 ciclos válidos repartidos en 3 sesiones; antes dice "Aprendiendo comportamiento térmico". No aprende de simulaciones, motor apagado, desconexiones, anomalías, eventos críticos ni ciclos fuera de lo normal. Nunca sube umbrales ni normaliza temperaturas peligrosas.
+- **Seguridad.** Elevada de 101 a 104 °C, advertencia de 105 a 109 °C y crítica desde 110 °C, todo configurable. Las alertas salen de la temperatura real sin suavizar y no dependen del contexto: subir una montaña no baja la gravedad.
+- **PID de fabricante.** En Diagnóstico se listan los del Mazda 3 BL. Solo se lee el ATF (DID 1E1C, con la fórmula sin verificar). FAN DUTY, el estado solicitado del ventilador y la solicitud del aire acondicionado quedan como no disponibles: no hay un identificador verificable.
+
+El CSV agrega estas columnas: `driving_context`, `engine_running`, `idle_duration_s`, `thermal_trend_30s`, `thermal_trend_60s`, `thermal_recovery_type`, `fan_cycle_inferred`, `fan_inference_evidence`, `fan_requested_duty_pct` (siempre vacía por ahora), `predicted_temp_60s` y `thermal_anomaly`. La tabla `thermal_events` guarda cada recuperación y cada anomalía con su inicio y su fin. El Historial compara los viajes por contexto. Los eventos separan "motor apagado con el vehículo detenido" de "pérdida inesperada de comunicación con el motor encendido".
+
 ## Lo que OBD-II genérico no puede decir
 
 No es posible conocer por OBD-II genérico las RPM reales del electroventilador, la presión ni el nivel del aceite ni el nivel del refrigerante. La app no los muestra ni los estima. Tampoco diagnostica que el electroventilador esté dañado: solo señala patrones compatibles con un problema de refrigeración.

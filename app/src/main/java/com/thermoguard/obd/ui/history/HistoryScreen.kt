@@ -73,6 +73,7 @@ import com.thermoguard.obd.data.database.SampleEntity
 import com.thermoguard.obd.data.database.SessionEntity
 import com.thermoguard.obd.data.repository.HistoryRepository
 import com.thermoguard.obd.data.repository.IdleEpisode
+import com.thermoguard.obd.data.repository.TripComparison
 import com.thermoguard.obd.data.repository.findIdleHeatEpisodes
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -143,7 +144,10 @@ private fun SessionList(repo: HistoryRepository, onOpen: (Long) -> Unit) {
             )
             Spacer(Modifier.height(12.dp))
         }
+        var comparison by remember { mutableStateOf<List<TripComparison>>(emptyList()) }
+        LaunchedEffect(shown.map { it.id }) { comparison = repo.comparison(shown.take(8)).take(5) }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (comparison.size >= 1) item { TripComparisonCard(comparison) }
             items(shown, key = { it.id }) { s -> SessionCard(s) { onOpen(s.id) } }
             item { Spacer(Modifier.height(16.dp)) }
         }
@@ -226,7 +230,13 @@ private fun duration(ms: Long): String {
 
 // ---------- Detalle ----------
 
-private class Detail(val samples: List<SampleEntity>, val events: List<EventEntity>, val episodes: List<IdleEpisode>)
+private class Detail(
+    val samples: List<SampleEntity>,
+    val events: List<EventEntity>,
+    val episodes: List<IdleEpisode>,
+    val thermal: List<com.thermoguard.obd.data.database.ThermalEventEntity> = emptyList(),
+    val contexts: List<com.thermoguard.obd.data.database.ContextSummary> = emptyList(),
+)
 
 @Composable
 private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit) {
@@ -239,7 +249,7 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
 
     LaunchedEffect(id) {
         val samples = repo.samples(id)
-        detail = Detail(samples, repo.events(id), findIdleHeatEpisodes(samples))
+        detail = Detail(samples, repo.events(id), findIdleHeatEpisodes(samples), repo.thermalEvents(id), repo.contextSummary(id))
     }
 
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -335,6 +345,31 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
                     }
                 }
             }
+            if (d.contexts.isNotEmpty()) {
+                item { SectionTitle("Comportamiento por contexto") }
+                items(d.contexts.sortedByDescending { it.samples }) { c ->
+                    val label = com.thermoguard.obd.core.thermal.DrivingContext.entries.find { it.name == c.context }?.label ?: c.context
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(label, color = Tg.Text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text(
+                            String.format(esCO, "%s · prom %s · máx %s", duration(c.samples * 2_000L), temp(c.avgC), temp(c.maxC)),
+                            color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall.merge(Tg.Tabular),
+                        )
+                    }
+                }
+            }
+            if (d.thermal.isNotEmpty()) {
+                item { SectionTitle("Recuperaciones y anomalías térmicas") }
+                items(d.thermal, key = { "t" + it.id }) { e ->
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(fmt(e.startedAt, timeFmt), color = Tg.TextSecondary, style = Tg.Tabular, modifier = Modifier.width(80.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(thermalEventLabel(e), color = thermalEventColor(e.type), style = MaterialTheme.typography.bodyMedium)
+                            Text(thermalEventDetail(e), color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall.merge(Tg.Tabular))
+                        }
+                    }
+                }
+            }
             item { SectionTitle("Eventos") }
             if (d.events.isEmpty()) item { Text("Sin eventos registrados.", color = Tg.TextSecondary) }
             items(d.events, key = { it.id }) { e ->
@@ -373,6 +408,65 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } },
             containerColor = Tg.Surface, titleContentColor = Tg.Text, textContentColor = Tg.TextSecondary,
         )
+    }
+}
+
+private fun thermalEventLabel(e: com.thermoguard.obd.data.database.ThermalEventEntity): String = when (e.type) {
+    "IDLE_ANOMALY" -> "Incremento térmico sostenido en ralentí"
+    else -> "Recuperación: " + (com.thermoguard.obd.core.thermal.RecoveryType.entries.find { it.name == e.type }?.label?.lowercase() ?: e.type)
+}
+
+private fun thermalEventDetail(e: com.thermoguard.obd.data.database.ThermalEventEntity): String = buildString {
+    if (e.peakC != null && e.minC != null) append(String.format(esCO, "%.0f → %.0f °C", e.peakC, e.minC))
+    else if (e.peakC != null) append(String.format(esCO, "máx %.0f °C", e.peakC))
+    append(" · ").append(duration((e.durationSec * 1000).toLong()))
+    e.avgSpeedKmh?.let { append(String.format(esCO, " · %.0f km/h", it)) }
+    if (e.type == "PROBABLE_FAN_COOLING") {
+        val ev = com.thermoguard.obd.core.thermal.Evidence.entries.find { it.name == e.fanEvidence }?.label?.lowercase()
+        append(" · inferido, evidencia ").append(ev ?: "--")
+    }
+    if (e.quality == "BAD") append(" · incompleta")
+}
+
+private fun thermalEventColor(type: String): Color = when (type) {
+    "IDLE_ANOMALY" -> Tg.Orange
+    "PROBABLE_FAN_COOLING" -> Tg.Teal
+    else -> Tg.Text
+}
+
+/** Compara los viajes reales recientes: montaña o carga alta, carretera, tráfico y recuperación en ralentí. */
+@Composable
+private fun TripComparisonCard(rows: List<TripComparison>) {
+    Box(Modifier.fillMaxWidth().glass()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("COMPARAR VIAJES (REFRIGERANTE PROMEDIO)", color = Tg.TextSecondary, style = LabelCaps)
+            Row(Modifier.fillMaxWidth()) {
+                listOf("Viaje", "Carga alta", "Carretera", "Tráfico", "Ralentí").forEachIndexed { i, h ->
+                    Text(h, color = Tg.TextSecondary, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(if (i == 0) 1.3f else 1f))
+                }
+            }
+            rows.forEach { r ->
+                Row(Modifier.fillMaxWidth()) {
+                    Text(fmt(r.session.startedAt, DateTimeFormatter.ofPattern("d MMM HH:mm", esCO)), color = Tg.Text,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1.3f))
+                    listOf(r.highLoadC, r.normalC, r.trafficC, r.idleC).forEach { c ->
+                        Text(c?.let { String.format(esCO, "%.0f°", it) } ?: "--", color = tempColor(c),
+                            style = MaterialTheme.typography.bodySmall.merge(Tg.Tabular), modifier = Modifier.weight(1f))
+                    }
+                }
+                Text(
+                    buildString {
+                        append("Ralentí: ${r.idleFanRecoveries} recuperaciones probables por ventilador")
+                        r.avgIdleRecoverySec?.let { append(String.format(esCO, " (prom %.0f s)", it)) }
+                        append(" · en movimiento: ${r.passiveRecoveries}")
+                        if (r.anomalies > 0) append(" · anomalías en ralentí: ${r.anomalies}")
+                    },
+                    color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Text("Solo viajes grabados desde esta versión. Carga alta incluye subidas, sin afirmar que lo sean.",
+                color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

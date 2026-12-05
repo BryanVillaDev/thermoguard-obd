@@ -36,6 +36,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
@@ -155,9 +161,15 @@ private fun Banners(state: MonitorState, vm: DashboardViewModel) {
 /** Grafica, edad del dato, acciones y overlay. */
 @Composable
 private fun SecondaryBlock(state: MonitorState, settings: AppSettings, vm: DashboardViewModel, onDrivingMode: () -> Unit) {
-    SectionCard("Últimos 5 minutos") { ThermalChart(state.chart, state.now, settings.thermal) }
+    var layers by rememberSaveable { mutableStateOf(ChartLayer.DEFAULT.map { it.name }.toSet()) }
+    SectionCard("Últimos 5 minutos") {
+        ThermalChart(state.chart, state.now, settings.thermal, ChartLayer.entries.filter { it.name in layers }.toSet())
+        LayerChips(layers) { name -> layers = if (name in layers) layers - name else layers + name }
+    }
     DataAge(state.thermal)
-    FanCycleCard(state.fan, state.simulated)
+    ThermalContextCard(state, settings.thermal)
+    FanCard(state)
+    RecoveriesCard(state)
     Button(onDrivingMode, Modifier.fillMaxWidth().height(60.dp)) {
         LineIcon(TgIcon.DRIVE, color = TgBackground, size = 22.dp)
         Spacer(Modifier.width(10.dp))
@@ -417,18 +429,54 @@ private fun Path.curveThrough(pts: List<Offset>) {
     lineTo(pts.last().x, pts.last().y)
 }
 
+/** Capas de la grafica. Por defecto solo temperatura y ralenti, para no saturar. */
+enum class ChartLayer(val label: String, val color: Color) {
+    TEMP("Temperatura", TgText),
+    SPEED("Velocidad", TgBlue),
+    LOAD("Carga", TgOrange),
+    RPM("RPM", TgYellow),
+    IDLE("Ralentí", TgTeal),
+    RECOVERY("Recuperaciones", TgTeal),
+    ALERTS("Alertas", TgRed);
+
+    companion object {
+        val DEFAULT = setOf(TEMP, IDLE)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ThermalChart(points: List<ChartPoint>, now: Long, cfg: ThermalConfig) {
+private fun LayerChips(active: Set<String>, onToggle: (String) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ChartLayer.entries.forEach { l ->
+            FilterChip(
+                selected = l.name in active,
+                onClick = { onToggle(l.name) },
+                label = { Text(l.label, style = MaterialTheme.typography.labelSmall) },
+                leadingIcon = { Dot(l.color, 6) },
+            )
+        }
+    }
+}
+
+/**
+ * Temperatura en el eje izquierdo (°C). Velocidad, carga y RPM comparten el eje derecho normalizado a su
+ * escala completa (150 km/h, 100 %, 6000 rpm), rotulada en la leyenda. Ralenti, recuperaciones y
+ * alertas son bandas de fondo.
+ */
+@Composable
+private fun ThermalChart(points: List<ChartPoint>, now: Long, cfg: ThermalConfig, layers: Set<ChartLayer>) {
     val measurer = rememberTextMeasurer()
     if (points.isEmpty()) {
         Text("Sin lecturas en los últimos 5 minutos", color = TgTextSecondary, style = MaterialTheme.typography.bodyMedium)
         return
     }
-    Canvas(Modifier.fillMaxWidth().height(170.dp)) {
+    val secondary = layers.filter { it == ChartLayer.SPEED || it == ChartLayer.LOAD || it == ChartLayer.RPM }
+    Canvas(Modifier.fillMaxWidth().height(190.dp)) {
         val left = 30.dp.toPx()
         val bottom = 20.dp.toPx()
         val top = 8.dp.toPx()
-        val right = 6.dp.toPx()
+        val right = if (secondary.isEmpty()) 6.dp.toPx() else 28.dp.toPx()
         val w = size.width - left - right
         val h = size.height - top - bottom
         val end = maxOf(now, points.last().t)
@@ -438,6 +486,26 @@ private fun ThermalChart(points: List<ChartPoint>, now: Long, cfg: ThermalConfig
         val hi = ceil((maxOf(visible.maxOfOrNull { it.rawC } ?: cfg.criticalFromC, cfg.criticalFromC) + 3) / 10) * 10
         fun x(t: Long) = left + w * ((t - start).toFloat() / (end - start))
         fun y(c: Double) = top + h * (1f - ((c - lo) / (hi - lo)).toFloat())
+        fun yFrac(f: Double) = top + h * (1f - f.coerceIn(0.0, 1.0).toFloat())
+
+        // Bandas de fondo: ralenti, recuperacion y alerta.
+        fun bands(color: Color, alpha: Float, pick: (ChartPoint) -> Boolean) {
+            var from: Long? = null
+            var prev: ChartPoint? = null
+            for (p in visible + listOf(null)) {
+                val on = p != null && pick(p) && (prev == null || p.t - prev.t <= 10_000)
+                if (on && from == null) from = p!!.t
+                if (!on && from != null) {
+                    val to = prev?.t ?: from!!
+                    drawRect(color.copy(alpha = alpha), Offset(x(from!!), top), androidx.compose.ui.geometry.Size(maxOf(x(to) - x(from!!), 2f), h))
+                    from = if (p != null && pick(p)) p.t else null
+                }
+                prev = p
+            }
+        }
+        if (ChartLayer.IDLE in layers) bands(TgTeal, 0.08f) { it.idle }
+        if (ChartLayer.RECOVERY in layers) bands(TgBlue, 0.12f) { it.recovering }
+        if (ChartLayer.ALERTS in layers) bands(TgRed, 0.16f) { it.alert }
 
         val step = if (hi - lo > 60) 20 else 10
         var v = lo
@@ -445,6 +513,9 @@ private fun ThermalChart(points: List<ChartPoint>, now: Long, cfg: ThermalConfig
             drawLine(Color(0xFF1C2026), Offset(left, y(v)), Offset(left + w, y(v)), strokeWidth = 1f)
             drawLabel(measurer, "%.0f".format(v), Offset(left / 2, y(v)))
             v += step
+        }
+        if (secondary.isNotEmpty()) {
+            listOf(0.0, 0.5, 1.0).forEach { f -> drawLabel(measurer, "${(f * 100).toInt()}%", Offset(left + w + right / 2, yFrac(f))) }
         }
         for (m in 0..5) {
             val label = if (m == 5) "0 min" else "-${5 - m}"
@@ -456,27 +527,47 @@ private fun ThermalChart(points: List<ChartPoint>, now: Long, cfg: ThermalConfig
         }
 
         // Tramos continuos; un hueco de mas de 10 s corta la linea en vez de inventar datos.
-        val segments = mutableListOf<MutableList<Offset>>()
-        var prevT = Long.MIN_VALUE
-        for (p in visible) {
-            if (segments.isEmpty() || p.t - prevT > 10_000) segments.add(mutableListOf())
-            segments.last().add(Offset(x(p.t), y(p.smoothC)))
-            prevT = p.t
+        fun segments(value: (ChartPoint) -> Float?): List<List<Offset>> {
+            val out = mutableListOf<MutableList<Offset>>()
+            var prevT = Long.MIN_VALUE
+            for (p in visible) {
+                val yy = value(p)
+                if (yy == null) { prevT = Long.MIN_VALUE; continue }
+                if (out.isEmpty() || p.t - prevT > 10_000) out.add(mutableListOf())
+                out.last().add(Offset(x(p.t), yy))
+                prevT = p.t
+            }
+            return out
         }
-        val base = top + h
-        val fill = Brush.verticalGradient(listOf(TgSilver.copy(alpha = 0.22f), Color.Transparent), startY = top, endY = base)
-        for (seg in segments) {
-            val first = seg.first()
-            val area = Path().apply { moveTo(first.x, base); lineTo(first.x, first.y); curveThrough(seg); lineTo(seg.last().x, base); close() }
-            drawPath(area, fill)
-            val line = Path().apply { moveTo(first.x, first.y); curveThrough(seg) }
-            drawPath(line, TgText.copy(alpha = 0.12f), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawPath(line, TgText, style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        for (l in secondary) {
+            val scale = when (l) { ChartLayer.SPEED -> 150.0; ChartLayer.RPM -> 6000.0; else -> 100.0 }
+            val pick: (ChartPoint) -> Double? = when (l) { ChartLayer.SPEED -> { p -> p.speedKmh }; ChartLayer.RPM -> { p -> p.rpm }; else -> { p -> p.loadPct } }
+            for (seg in segments { p -> pick(p)?.let { yFrac(it / scale) } }) {
+                if (seg.size < 2) continue
+                val path = Path().apply { moveTo(seg.first().x, seg.first().y); seg.drop(1).forEach { lineTo(it.x, it.y) } }
+                drawPath(path, l.color.copy(alpha = 0.8f), style = Stroke(1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
         }
-        segments.lastOrNull()?.lastOrNull()?.let {
-            drawCircle(TgText.copy(alpha = 0.18f), 7.dp.toPx(), it)
-            drawCircle(TgText, 3.dp.toPx(), it)
+        if (ChartLayer.TEMP in layers) {
+            val segs = segments { p -> y(p.smoothC) }
+            val base = top + h
+            val fill = Brush.verticalGradient(listOf(TgSilver.copy(alpha = 0.22f), Color.Transparent), startY = top, endY = base)
+            for (seg in segs) {
+                val first = seg.first()
+                val area = Path().apply { moveTo(first.x, base); lineTo(first.x, first.y); curveThrough(seg); lineTo(seg.last().x, base); close() }
+                drawPath(area, fill)
+                val line = Path().apply { moveTo(first.x, first.y); curveThrough(seg) }
+                drawPath(line, TgText.copy(alpha = 0.12f), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(line, TgText, style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            segs.lastOrNull()?.lastOrNull()?.let {
+                drawCircle(TgText.copy(alpha = 0.18f), 7.dp.toPx(), it)
+                drawCircle(TgText, 3.dp.toPx(), it)
+            }
         }
+    }
+    if (secondary.isNotEmpty()) {
+        Text("Eje derecho: velocidad sobre 150 km/h, carga sobre 100 %, RPM sobre 6000.", color = TgTextSecondary, style = MaterialTheme.typography.bodySmall)
     }
 }
 

@@ -37,7 +37,17 @@ import com.thermoguard.obd.core.telemetry.TripDistance
 import com.thermoguard.obd.core.telemetry.VehicleOffDetector
 import com.thermoguard.obd.core.telemetry.Sample
 import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
-import com.thermoguard.obd.core.thermal.FanCycleDetector
+import com.thermoguard.obd.core.thermal.DrivingContext
+import com.thermoguard.obd.core.thermal.ProfileBlockCollector
+import com.thermoguard.obd.core.thermal.RecoveryEvent
+import com.thermoguard.obd.core.thermal.RecoveryType
+import com.thermoguard.obd.core.thermal.ThermalIntelConfig
+import com.thermoguard.obd.core.thermal.ThermalIntelligence
+import com.thermoguard.obd.core.thermal.ThermalObservation
+import com.thermoguard.obd.core.thermal.VehicleInput
+import com.thermoguard.obd.core.thermal.VehicleThermalProfile
+import com.thermoguard.obd.data.database.ThermalEventEntity
+import com.thermoguard.obd.data.database.ThermalObservationEntity
 import com.thermoguard.obd.core.thermal.ThermalAnalysisEngine
 import com.thermoguard.obd.data.database.SampleEntity
 import com.thermoguard.obd.data.database.ThermoGuardDatabase
@@ -89,7 +99,13 @@ class MonitoringService : Service() {
 
     private val engine = ThermalAnalysisEngine()
     private val policy = AlertPolicy()
-    private var fan = FanCycleDetector()
+    private var intel = ThermalIntelligence()
+    /** Solo sesiones reales aprenden: el simulador no contamina el perfil del vehiculo. */
+    private var collector: ProfileBlockCollector? = null
+    private val observations = mutableListOf<ThermalObservation>()
+    private var anomalyStartedAt: Long? = null
+    private var anomalyPeakC: Double? = null
+    private var lastContext = DrivingContext.UNKNOWN
     private var trip = TripDistance()
     /** Solo en sesiones reales: el simulador no se apaga solo. */
     private var offDetector: VehicleOffDetector? = null
@@ -177,8 +193,9 @@ class MonitoringService : Service() {
             trip = TripDistance()
             voltageClassifiers.clear()
             policy.reset()
-            // Lo aprendido solo viene de sesiones reales; el simulador arranca de cero y no guarda.
-            fan = if (source is Source.Sim) FanCycleDetector(simulated = true) else FanCycleDetector(storedPeaks = prefs.fanPeaks())
+            intel = ThermalIntelligence(ThermalIntelConfig(idleAnomalyFromC = settings.thermal.idleAnomalyTempC), settings.thermal)
+            anomalyStartedAt = null
+            lastContext = DrivingContext.UNKNOWN
             lastAlertLevel = AlertLevel.NONE
             lastReason = AlertReason.NONE
             acquireWakeLock()
@@ -194,6 +211,15 @@ class MonitoringService : Service() {
                 scenario = (source as? Source.Sim)?.scenario?.name,
                 deviceName = (source as? Source.Real)?.name,
             )
+            // Perfil aprendido de sesiones reales anteriores (el simulador lo muestra pero no lo alimenta).
+            observations.clear()
+            observations += withContext(Dispatchers.IO) {
+                ThermoGuardDatabase.get(this@MonitoringService).sessions().observations()
+                    .map { ThermalObservation(it.sessionId, it.at, it.kind, it.context, it.value) }
+            }
+            collector = if (simulated) null else ProfileBlockCollector(sessionId, settings.thermal.warningFromC)
+            val profile = VehicleThermalProfile.build(observations)
+            applyProfile(profile)
             MonitorRepository.update {
                 MonitorState(
                     appVisible = it.appVisible,
@@ -206,6 +232,7 @@ class MonitoringService : Service() {
                     sessionId = sessionId,
                     sessionStartedAt = now,
                     now = now,
+                    profile = profile,
                 )
             }
             syncOverlay()
@@ -270,6 +297,11 @@ class MonitoringService : Service() {
             if (!coroutineContext.isActive) break
             val now = System.currentTimeMillis()
             engine.onConnectionChanged(false, now)
+            intel.onInterruption()?.let(::onRecoveryClosed)
+            // Perdida inesperada: el motor seguia encendido (distinto de apagar el carro o estacionar).
+            if (opened && lastContext != DrivingContext.ENGINE_OFF && lastContext != DrivingContext.UNKNOWN) {
+                event("COMM_LOST", "Pérdida inesperada de comunicación con el motor encendido")
+            }
             // Solo cuenta la caida de un enlace que llego a abrirse, no cada reintento fallido.
             if (opened) event("DISCONNECT", "Conexion con el adaptador perdida")
             attempt++
@@ -324,7 +356,8 @@ class MonitoringService : Service() {
             if (accepted) snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
             when (m) {
                 Metric.COOLANT -> {
-                    engine.onCoolant(v, ts); onFanSample(v, ts, snapshot)
+                    engine.onCoolant(v, ts)
+                    onThermalSample(VehicleInput(ts, v, snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts), snapshot.fresh(Metric.ENGINE_LOAD, ts)))
                     if (v != null && Metric.RPM.pid !in supported) offDetector?.onEngineData(ts)
                 }
                 Metric.SPEED, Metric.RPM -> {
@@ -368,19 +401,72 @@ class MonitoringService : Service() {
         return r.accepted
     }
 
-    /** Alimenta el detector de ciclos del electroventilador y registra sus eventos. */
-    private fun onFanSample(coolantC: Double?, ts: Long, snapshot: TelemetrySnapshot) {
-        val before = fan.status
-        val after = fan.onSample(ts, coolantC, snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts))
-        val cycle = after.lastCycle
-        if (after.cycles > before.cycles && cycle != null) {
-            event("FAN_CYCLE", "Ciclo inferido del electroventilador: pico ${cycle.peakC.roundToInt()} °C, " +
-                "baja a ${cycle.troughC.roundToInt()} °C en ${cycle.dropSec.roundToInt()} s", cycle.peakC)
-            fan.peaksToStore()?.let { peaks -> scope.launch { prefs.setFanPeaks(peaks) } }
+    /** Contexto, recuperaciones, ventilador inferido, ralenti, prediccion y aprendizaje con cada lectura de refrigerante. */
+    private fun onThermalSample(input: VehicleInput) {
+        val u = intel.onSample(input)
+        val ctx = u.insight.context
+        if (ctx == DrivingContext.ENGINE_OFF && lastContext != DrivingContext.ENGINE_OFF && lastContext != DrivingContext.UNKNOWN) {
+            val stopped = (input.speedKmh ?: 0.0) <= 1.0
+            event("ENGINE_STOPPED", if (stopped) "Motor apagado con el vehículo detenido (estacionamiento confirmado)" else "Motor apagado")
         }
-        if (after.suspectedFanMiss && !before.suspectedFanMiss) {
-            event("FAN_MISSED", AlertMessages.FAN_MISSED + " (línea base ${after.baselineC.roundToInt()} °C" +
-                (if (after.baselineLearned) ", aprendida)" else ", por defecto)"), coolantC)
+        lastContext = ctx
+        u.closed?.let(::onRecoveryClosed)
+        trackAnomaly(input, u.insight.idle.anomaly)
+        collector?.onSample(input, u.insight)?.let { learn(it) }
+    }
+
+    private fun onRecoveryClosed(e: RecoveryEvent) {
+        val id = MonitorRepository.state.value.sessionId ?: return
+        recorder?.thermalEvent(
+            ThermalEventEntity(
+                sessionId = id, startedAt = e.peakAt, endedAt = e.minAt, type = e.type.name,
+                startC = e.startC, peakC = e.peakC, minC = e.minC, dropC = e.dropC, durationSec = e.durationSec,
+                coolRateCPerMin = e.coolRateCPerMin, avgSpeedKmh = e.avgSpeedKmh, avgRpm = e.avgRpm, avgLoadPct = e.avgLoadPct,
+                loadRangePct = e.loadRangePct, context = e.context.name, quality = e.quality.name,
+                fanEvidence = e.fan.evidence.name,
+            ),
+            tagSamples = true, fanInferred = e.fan.inferred,
+        )
+        if (e.type == RecoveryType.PROBABLE_FAN_COOLING) {
+            event("FAN_CYCLE", "Probable ciclo del electroventilador (inferido, no confirmado): ${e.peakC.roundToInt()} → " +
+                "${e.minC.roundToInt()} °C en ${e.durationSec.roundToInt()} s, evidencia ${e.fan.evidence.label.lowercase()}", e.peakC)
+        }
+        if (collector != null) learn(VehicleThermalProfile.fanObservations(id, e, settings.thermal.warningFromC))
+    }
+
+    private fun learn(o: List<ThermalObservation>) {
+        if (o.isEmpty()) return
+        recorder?.observations(o.map { ThermalObservationEntity(sessionId = it.sessionId, at = it.at, kind = it.kind, context = it.context, value = it.value) })
+        observations += o
+        val profile = VehicleThermalProfile.build(observations)
+        applyProfile(profile)
+        MonitorRepository.update { it.copy(profile = profile) }
+    }
+
+    /** El aprendizaje solo puede adelantar el aviso por falta de recuperacion, nunca retrasarlo. */
+    private fun applyProfile(p: VehicleThermalProfile) {
+        intel.learnedNoRecoveryFromC = if (p.fanReady) p.fanPeak?.let { it.p95 + 2.0 } else null
+    }
+
+    /** Anomalia en ralenti como evento termico con inicio y fin. */
+    private fun trackAnomaly(input: VehicleInput, anomaly: Boolean) {
+        val start = anomalyStartedAt
+        if (anomaly) {
+            if (start == null) anomalyStartedAt = input.t
+            anomalyPeakC = maxOf(anomalyPeakC ?: 0.0, input.coolantC ?: 0.0)
+        } else if (start != null) {
+            val id = MonitorRepository.state.value.sessionId
+            if (id != null) recorder?.thermalEvent(
+                ThermalEventEntity(
+                    sessionId = id, startedAt = start, endedAt = input.t, type = "IDLE_ANOMALY", startC = null,
+                    peakC = anomalyPeakC, minC = null, dropC = null, durationSec = (input.t - start) / 1000.0,
+                    coolRateCPerMin = null, avgSpeedKmh = null, avgRpm = null, avgLoadPct = null, loadRangePct = null,
+                    context = DrivingContext.STATIONARY_IDLE.name, quality = null, fanEvidence = null,
+                ),
+                tagSamples = false, fanInferred = false,
+            )
+            anomalyStartedAt = null
+            anomalyPeakC = null
         }
     }
 
@@ -402,6 +488,7 @@ class MonitoringService : Service() {
         while (coroutineContext.isActive) {
             val now = System.currentTimeMillis()
             engine.tick(now)
+            intel.tick(now)?.let(::onRecoveryClosed)
             publish(now)
             if (now - lastSampleAt >= 2000) { lastSampleAt = now; recordSample(now) }
             if (offDetector?.isOff(now) == true) {
@@ -414,9 +501,10 @@ class MonitoringService : Service() {
     }
 
     private fun publish(now: Long) {
-        val status = engine.status
-        val fanStatus = fan.tick(now)
-        val decision = policy.evaluate(status, now, fanStatus.suspectedFanMiss)
+        val insight = intel.insight
+        // La anomalia en ralenti solo cuenta con dato fresco; la perdida de datos la cubre MONITORING_LOST.
+        val status = engine.status.let { it.copy(idleAnomaly = !it.isStale && insight.idle.anomaly) }
+        val decision = policy.evaluate(status, now)
         val state = MonitorRepository.state.value
         notifier.handle(decision, state.simulated, settings)
 
@@ -436,10 +524,18 @@ class MonitoringService : Service() {
 
         MonitorRepository.update { s ->
             val chart = if (status.currentC != null && status.lastValidAt == now) {
-                (s.chart + ChartPoint(now, status.currentC, status.smoothedC ?: status.currentC, s.telemetry.fresh(Metric.SPEED, now)))
+                (s.chart + ChartPoint(
+                    now, status.currentC, status.smoothedC ?: status.currentC, s.telemetry.fresh(Metric.SPEED, now),
+                    loadPct = s.telemetry.fresh(Metric.ENGINE_LOAD, now), rpm = s.telemetry.fresh(Metric.RPM, now),
+                    idle = insight.idle.idle, recovering = insight.recovering, alert = decision.level >= AlertLevel.WARNING,
+                ))
                     .dropWhile { now - it.t > CHART_WINDOW_MS }
             } else s.chart
-            s.copy(thermal = status, alert = decision, chart = chart, now = now, fan = fanStatus, tripKm = trip.km)
+            s.copy(
+                thermal = status, alert = decision, chart = chart, now = now, tripKm = trip.km,
+                // Sin dato fresco no hay prediccion que mostrar.
+                insight = if (status.isStale) insight.copy(prediction = null) else insight,
+            )
         }
         val fresh = MonitorRepository.state.value
         overlay.update(fresh)
@@ -470,6 +566,12 @@ class MonitoringService : Service() {
                 idleStreakSec = status.idleStreakSec,
                 distanceKm = trip.km,
                 voltageFlag = s.voltageFlag?.name,
+                drivingContext = s.insight.context.name.takeIf { !status.isStale },
+                engineRunning = t.fresh(Metric.RPM, now)?.let { it >= 300 },
+                trend30 = s.insight.trend30.takeIf { !status.isStale },
+                trend60 = s.insight.trend60.takeIf { !status.isStale },
+                predicted60 = s.insight.prediction?.in60sC,
+                thermalAnomaly = s.insight.idle.anomaly.takeIf { !status.isStale },
                 thermalState = status.state.name,
                 dataQuality = when {
                     status.lastValidAt == null -> "NO_DATA"

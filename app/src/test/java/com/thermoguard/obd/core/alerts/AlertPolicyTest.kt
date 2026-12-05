@@ -90,35 +90,23 @@ class AlertPolicyTest {
         assertTrue(d.continuousSound)
     }
 
-    @Test fun fanMissIsAudibleWarningWithItsMessage() {
-        val d = policy.evaluate(st(ThermalState.STABLE, 0), 0, fanMiss = true)
-        assertEquals(AlertLevel.WARNING, d.level)
-        assertEquals(AlertReason.FAN_MISSED, d.reason)
-        assertEquals(AlertMessages.FAN_MISSED, d.message)
+    @Test fun idleAnomalyIsAudibleWarningAndSoundsInsideAnotherWarningCooldown() {
+        val rapid = st(ThermalState.ELEVATED, 0).copy(rapidRise = true)
+        assertTrue(policy.evaluate(rapid, 0).fireNow)
+        val d = policy.evaluate(rapid.copy(idleAnomaly = true), 10_000)
+        assertEquals(AlertReason.IDLE_ANOMALY, d.reason)
+        assertEquals(AlertMessages.IDLE_ANOMALY, d.message)
         assertTrue(d.fireNow)
-        assertFalse(d.continuousSound)
+        assertFalse(policy.evaluate(rapid.copy(idleAnomaly = true), 20_000).fireNow)
     }
 
-    @Test fun fanMissSoundsInsideAnotherWarningCooldownThenRespectsCooldown() {
-        val idle = st(ThermalState.ELEVATED, 0).copy(idleAnomaly = true)
-        assertTrue(policy.evaluate(idle, 0).fireNow)
-        val d = policy.evaluate(idle, 10_000, fanMiss = true)
-        assertEquals(AlertReason.FAN_MISSED, d.reason)
-        assertTrue(d.fireNow)
-        assertFalse(policy.evaluate(idle, 20_000, fanMiss = true).fireNow)
-        assertFalse(policy.evaluate(idle, 69_999, fanMiss = true).fireNow)
-        assertTrue(policy.evaluate(idle, 70_000, fanMiss = true).fireNow)
-    }
-
-    @Test fun criticalLostAndTemperatureWarningOutrankFanMiss() {
-        assertEquals(AlertReason.CRITICAL_TEMP, policy.classify(st(ThermalState.CRITICAL, 0), fanMiss = true).second)
-        val lost = ThermalStatus(state = ThermalState.SENSOR_UNAVAILABLE, lastLevel = ThermalState.WARNING, currentC = 104.0, lastValidAt = 0, ageMs = 10_001)
-        assertEquals(AlertReason.MONITORING_LOST, policy.classify(lost, fanMiss = true).second)
-        assertEquals(AlertReason.WARNING_TEMP, policy.classify(st(ThermalState.WARNING, 0), fanMiss = true).second)
-        assertEquals(AlertReason.FAN_MISSED, policy.classify(st(ThermalState.ELEVATED, 0).copy(rapidRise = true, idleAnomaly = true), fanMiss = true).second)
-        // Escalar a critico con la sospecha activa suena y es continuo.
-        policy.evaluate(st(ThermalState.ELEVATED, 0), 0, fanMiss = true)
-        val c = policy.evaluate(st(ThermalState.CRITICAL, 1_000), 1_000, fanMiss = true)
+    @Test fun criticalLostAndTemperatureWarningOutrankIdleAnomaly() {
+        assertEquals(AlertReason.CRITICAL_TEMP, policy.classify(st(ThermalState.CRITICAL, 0).copy(idleAnomaly = true)).second)
+        val lost = ThermalStatus(state = ThermalState.SENSOR_UNAVAILABLE, lastLevel = ThermalState.WARNING, currentC = 104.0, lastValidAt = 0, ageMs = 10_001, idleAnomaly = true)
+        assertEquals(AlertReason.MONITORING_LOST, policy.classify(lost).second)
+        assertEquals(AlertReason.WARNING_TEMP, policy.classify(st(ThermalState.WARNING, 0).copy(idleAnomaly = true)).second)
+        policy.evaluate(st(ThermalState.ELEVATED, 0).copy(idleAnomaly = true), 0)
+        val c = policy.evaluate(st(ThermalState.CRITICAL, 1_000), 1_000)
         assertEquals(AlertLevel.CRITICAL, c.level)
         assertTrue(c.fireNow)
         assertTrue(c.continuousSound)

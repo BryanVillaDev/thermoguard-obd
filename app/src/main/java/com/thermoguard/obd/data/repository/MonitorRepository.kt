@@ -2,7 +2,8 @@ package com.thermoguard.obd.data.repository
 
 import com.thermoguard.obd.core.alerts.AlertDecision
 import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
-import com.thermoguard.obd.core.thermal.FanCycleStatus
+import com.thermoguard.obd.core.thermal.ThermalInsight
+import com.thermoguard.obd.core.thermal.VehicleThermalProfile
 import com.thermoguard.obd.core.thermal.ThermalStatus
 import com.thermoguard.obd.simulation.SimScenario
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +22,18 @@ enum class ConnectionPhase(val label: String) {
 }
 
 /** Punto de la grafica de 5 minutos. [rawC] es la lectura real; [smoothC] solo para el trazo. */
-data class ChartPoint(val t: Long, val rawC: Double, val smoothC: Double, val speedKmh: Double?)
+data class ChartPoint(
+    val t: Long,
+    val rawC: Double,
+    val smoothC: Double,
+    val speedKmh: Double?,
+    val loadPct: Double? = null,
+    val rpm: Double? = null,
+    val idle: Boolean = false,
+    val recovering: Boolean = false,
+    /** Nivel de alerta >= advertencia en ese instante. */
+    val alert: Boolean = false,
+)
 
 data class DtcReport(
     val readAt: Long,
@@ -60,8 +72,10 @@ data class MonitorState(
     val appVisible: Boolean = false,
     val dtc: DtcReport? = null,
     val now: Long = 0,
-    /** Ciclos del electroventilador inferidos por temperatura. */
-    val fan: FanCycleStatus = FanCycleStatus(),
+    /** Contexto de conduccion, recuperaciones, ciclos probables del ventilador, ralenti y prediccion. */
+    val insight: ThermalInsight = ThermalInsight(),
+    /** Comportamiento termico aprendido de sesiones reales anteriores (persistente). */
+    val profile: VehicleThermalProfile = VehicleThermalProfile(),
     /** Por que se detuvo solo el ultimo monitoreo (Bluetooth apagado, vehiculo apagado); null = lo detuvo el usuario. */
     val autoStopReason: String? = null,
     /** Calidad de las ultimas lecturas de voltaje; null = sin lecturas aun. */

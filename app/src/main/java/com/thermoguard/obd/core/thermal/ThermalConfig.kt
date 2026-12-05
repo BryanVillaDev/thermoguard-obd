@@ -17,6 +17,7 @@ data class ThermalConfig(
     val minTrendSpanSec: Int = 30,
     val idleMaxSpeedKmh: Double = 5.0,
     val idleAnomalyTempC: Double = 100.0,
+    /** Sin uso desde ThermalIntelConfig (2 °C/min sostenidos 30 s); se conserva por los ajustes guardados. */
     val idleAnomalyRateCPerMin: Double = 1.0,
     val staleAfterMs: Long = 5_000,
     val lostAfterMs: Long = 10_000,

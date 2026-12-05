@@ -5,6 +5,8 @@ import com.thermoguard.obd.data.database.EventEntity
 import com.thermoguard.obd.data.database.SampleEntity
 import com.thermoguard.obd.data.database.SessionDao
 import com.thermoguard.obd.data.database.SessionEntity
+import com.thermoguard.obd.data.database.ThermalEventEntity
+import com.thermoguard.obd.data.database.ThermalObservationEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -18,6 +20,9 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
     private sealed interface Op {
         data class SampleOp(val s: SampleEntity) : Op
         data class EventOp(val e: EventEntity) : Op
+        /** [tagFan]: marcar las muestras del intervalo con el tipo de recuperacion (null = no marcar). */
+        data class ThermalOp(val e: ThermalEventEntity, val tag: Boolean, val fan: Boolean) : Op
+        data class ObservationsOp(val o: List<ThermalObservationEntity>) : Op
     }
 
     private val ops = Channel<Op>(capacity = 512)
@@ -32,6 +37,12 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
                             if (pending.size >= 5) flushSamples()
                         }
                         is Op.EventOp -> { flushSamples(); dao.insertEvent(op.e) }
+                        is Op.ThermalOp -> {
+                            flushSamples()
+                            dao.insertThermalEvent(op.e)
+                            if (op.tag) dao.tagRecovery(op.e.sessionId, op.e.startedAt, op.e.endedAt, op.e.type, op.fan, op.e.fanEvidence)
+                        }
+                        is Op.ObservationsOp -> dao.insertObservations(op.o)
                     }
                 } catch (_: Exception) {
                     // Un fallo de disco no debe tumbar la monitorizacion.
@@ -54,6 +65,12 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
     fun event(sessionId: Long, timestamp: Long, type: String, message: String, coolantC: Double?) {
         ops.trySend(Op.EventOp(EventEntity(sessionId = sessionId, timestamp = timestamp, type = type, message = message, coolantC = coolantC)))
     }
+
+    fun thermalEvent(e: ThermalEventEntity, tagSamples: Boolean, fanInferred: Boolean) {
+        ops.trySend(Op.ThermalOp(e, tagSamples, fanInferred))
+    }
+
+    fun observations(o: List<ThermalObservationEntity>) { if (o.isNotEmpty()) ops.trySend(Op.ObservationsOp(o)) }
 
     /** Cierra la sesion con el resumen del motor termico. Vacia la cola antes de resumir. */
     suspend fun finish(sessionId: Long, endedAt: Long, thermal: ThermalStatus, distanceKm: Double) {
