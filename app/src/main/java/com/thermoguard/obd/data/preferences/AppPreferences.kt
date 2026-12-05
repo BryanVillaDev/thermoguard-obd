@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -132,4 +133,60 @@ class AppPreferences(private val context: Context) {
     suspend fun setOverlaySize(v: OverlaySize) = context.dataStore.edit { it[K.overlaySize] = v.name }
     suspend fun setOverlayOpacity(v: Int) = context.dataStore.edit { it[K.overlayOpacity] = v.coerceIn(60, 100) }
     suspend fun setSimTimeScale(v: Int) = context.dataStore.edit { it[K.simScale] = v }
+
+    // ---- Inicio automatico (rama auto-start). Bloque aditivo: no tocar campos de AppSettings. ----
+
+    private object AK {
+        val enabled = booleanPreferencesKey("autostart_enabled")
+        val triggerAddress = stringPreferencesKey("autostart_trigger_address")
+        val triggerName = stringPreferencesKey("autostart_trigger_name")
+        val openDashboard = booleanPreferencesKey("autostart_open_dashboard")
+        val stopOnDisconnect = booleanPreferencesKey("autostart_stop_on_disconnect")
+        val disconnectedAt = longPreferencesKey("autostart_disconnected_at")
+    }
+
+    val autoStart: Flow<AutoStartSettings> = context.dataStore.data.map { p ->
+        val d = AutoStartSettings()
+        AutoStartSettings(
+            enabled = p[AK.enabled] ?: d.enabled,
+            triggerAddress = p[AK.triggerAddress],
+            triggerName = p[AK.triggerName],
+            openDashboard = p[AK.openDashboard] ?: d.openDashboard,
+            stopOnDisconnect = p[AK.stopOnDisconnect] ?: d.stopOnDisconnect,
+            obdAddress = p[K.deviceAddress],
+            obdName = p[K.deviceName],
+            triggerDisconnectedAt = p[AK.disconnectedAt],
+        )
+    }
+
+    suspend fun currentAutoStart(): AutoStartSettings = autoStart.first()
+
+    suspend fun setAutoStartEnabled(v: Boolean) = context.dataStore.edit { it[AK.enabled] = v }
+    suspend fun setAutoStartTrigger(address: String, name: String?) = context.dataStore.edit {
+        it[AK.triggerAddress] = address
+        if (name != null) it[AK.triggerName] = name else it.remove(AK.triggerName)
+        it.remove(AK.disconnectedAt)
+    }
+    suspend fun setAutoStartOpenDashboard(v: Boolean) = context.dataStore.edit { it[AK.openDashboard] = v }
+    suspend fun setAutoStartStopOnDisconnect(v: Boolean) = context.dataStore.edit { it[AK.stopOnDisconnect] = v }
+    /** null = el dispositivo disparador esta conectado (o nunca se vio desconectarse). */
+    suspend fun setTriggerDisconnectedAt(at: Long?) = context.dataStore.edit {
+        if (at != null) it[AK.disconnectedAt] = at else it.remove(AK.disconnectedAt)
+    }
+    // ---- Fin inicio automatico ----
 }
+
+// ---- Inicio automatico (rama auto-start) ----
+data class AutoStartSettings(
+    val enabled: Boolean = false,
+    /** Dispositivo Bluetooth que dispara el inicio (receptor de audio del carro, manos libres). */
+    val triggerAddress: String? = null,
+    val triggerName: String? = null,
+    val openDashboard: Boolean = true,
+    val stopOnDisconnect: Boolean = true,
+    /** Adaptador ELM327 a monitorizar: el mismo lastDeviceAddress de la pantalla de conexion. */
+    val obdAddress: String? = null,
+    val obdName: String? = null,
+    val triggerDisconnectedAt: Long? = null,
+)
+// ---- Fin inicio automatico ----
