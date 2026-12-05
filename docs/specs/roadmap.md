@@ -13,12 +13,12 @@ Lo que hay que cerrar antes de agregar IA o una segunda app, porque todo lo dem�
 2. **Validar la fórmula del ATF (DID `1E1C`) contra FORScan.** Grabar un viaje con ThermoGuard y FORScan (u otro escáner con la TFT del TCM) al mismo tiempo, o lecturas puntuales en frío, en caliente y tras carretera. El CSV guarda `atf_temp_c` con 2 decimales (crudo = valor × 16), así que se puede recalibrar sin volver a grabar. Si coincide, marcar el perfil como `verified: true`; si no, corregir la fórmula. Hasta entonces la IA lo trata como no evaluable ([0001](../adr/0001-contrato-de-datos-para-ia.md)).
 3. **Termostato.** Convertir la observación de Brayan (76 a 78 °C a 90 km/h, 95 °C detenido) en un detector determinista: regla R1 y R2 de la [spec de prediagnóstico](ia-prediagnostico.md#reglas-sin-llm-v1), con evento propio (`THERMOSTAT_SUSPECT`) y tiempo de calentamiento a 80 °C en el resumen del viaje. Es la primera regla que se puede probar con datos reales del Mazda.
 4. **Inicio automático en el carro real.** El código está en `main` (`autostart/`), pero falta confirmarlo con el receptor Bluetooth del carro, la asociación de dispositivo acompañante y los ajustes de batería de Samsung: arranque al encender, gracia de 2 min al apagar, y que no abra viajes duplicados con la parada automática por vehículo apagado.
-5. **Calidad de lectura del voltaje** (en curso en otra sesión): `voltage_flag` y eventos `VOLTAGE_INTERMITTENT` y `VOLTAGE_SUSTAINED`.
+5. **Calidad de lectura del voltaje:** hecho en `main` (`e6c4574`): `ReadingClassifier`, `voltage_flag` y eventos `VOLTAGE_GLITCH`, `VOLTAGE_INTERMITTENT` y `VOLTAGE_SUSTAINED`. Falta calibrar el rango 11,5 a 15,2 V con viajes reales.
 6. **Actualizar el README:** la sección "Estado de las pruebas" todavía dice que la conexión real no está verificada, pero los commits `844c5f9` y `bc56207` ya corrigen problemas encontrados con el carro real.
 
 ## Fase 1. Datos listos para análisis
 
-- Contrato `tg-ai/1` ([0001](../adr/0001-contrato-de-datos-para-ia.md)): separar la fuente del voltaje (ECU o adaptador), columna `t_s`, guardar `ATI`, protocolo y PID soportados en la sesión, perfil del vehículo editable. Migración de Room v5.
+- Contrato `tg-ai/1` ([0001](../adr/0001-contrato-de-datos-para-ia.md)): separar la fuente del voltaje (ECU o adaptador), columna `t_s`, guardar `ATI`, protocolo y PID soportados en la sesión, perfil del vehículo editable. Migración de Room v6.
 - Clasificador de calidad para el resto de métricas ([0004](../adr/0004-calidad-de-lectura-por-pid.md)): `coolant_flag`, `rpm_flag`, `speed_flag`, `atf_flag`.
 - Fixtures: 2 o 3 viajes reales del Mazda exportados y anonimizados para pruebas (decisión abierta).
 

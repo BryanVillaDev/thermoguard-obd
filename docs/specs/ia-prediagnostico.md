@@ -166,10 +166,10 @@ Resultado esperado:
 
 ### C2. Picos aislados de voltaje de 16,4 V
 
-Datos: lecturas sueltas de 16,4 V entre lecturas normales; `voltage_flag` = `ISOLATED_GLITCH`, sin `VOLTAGE_SUSTAINED`.
+Datos: lecturas sueltas de 16,4 V entre lecturas normales; eventos `VOLTAGE_GLITCH` con el valor crudo, `voltage_flag` = `ISOLATED_GLITCH` en esas lecturas, sin `VOLTAGE_SUSTAINED`. Con el rango implementado (11,5 a 15,2 V), 16,4 V queda fuera.
 
 Resultado esperado:
-- Solo un hallazgo `INFO`: "Lecturas de voltaje espurias", evidencia `voltage_v` y `voltage_flag` en los `t_s` de los picos.
+- Solo un hallazgo `INFO`: "Lecturas de voltaje espurias", evidencia los eventos `VOLTAGE_GLITCH` y `voltage_flag` en los `t_s` de los picos (`voltage_v` no trae el valor descartado).
 - Ningún hallazgo de sobrecarga del alternador.
 - Si `summary.voltage.source` es `adapter_atrv`, mencionar que la medida es del adaptador.
 - Variante C2b: si las mismas lecturas aparecen como `VOLTAGE_INTERMITTENT`, hallazgo `LOW` con siguiente prueba "revisar que el adaptador esté firme en el conector y medir con multímetro en los bornes de la batería con el motor a unas 2.000 rpm".

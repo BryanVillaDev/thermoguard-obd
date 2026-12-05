@@ -47,7 +47,7 @@ Hoy el repo es un solo módulo `:app` ("Un solo módulo, MVVM con repositorios, 
 
 ### 2. Dos apps, un módulo compartido
 
-- `:core-obd` como módulo **Kotlin/JVM puro** (sin Android): `ObdTransport`, `Elm327Client`, `ElmResponse`, `Pids`, `DtcDecoder`, `ReconnectBackoff`, `PollingScheduler`, y el futuro `ReadingQualityClassifier` ([0004](0004-calidad-de-lectura-por-pid.md)). Hoy esos archivos no importan nada de Android, así que el corte es limpio y sus pruebas JUnit se mueven con ellos.
+- `:core-obd` como módulo **Kotlin/JVM puro** (sin Android): `ObdTransport`, `Elm327Client`, `ElmResponse`, `Pids`, `DtcDecoder`, `ReconnectBackoff`, `PollingScheduler`, y `ReadingClassifier` ([0004](0004-calidad-de-lectura-por-pid.md)). Hoy esos archivos no importan nada de Android, así que el corte es limpio y sus pruebas JUnit se mueven con ellos.
 - `:core-bluetooth` (Android library): `BluetoothObdTransport` y, más adelante, el transporte BLE ([0007](0007-adaptadores-y-protocolos.md)).
 - `:app` (ThermoGuard) y `:app-taller` dependen de esos módulos.
 - La lista blanca de solo lectura se vuelve una política inyectable (`CommandPolicy`) en `:core-obd`. ThermoGuard usa `ReadOnlyPolicy` fija; `:app-taller` en v1 también. Una política que permita `04` solo existiría en `:app-taller` (nunca en `:core-obd`), así que el APK de ThermoGuard ni siquiera contiene el comando.

@@ -7,18 +7,18 @@
 
 ## Contexto y problema
 
-ThermoGuard ya guarda cada viaje en Room (`data/database/Database.kt`, esquema v4) y lo exporta a CSV (`data/repository/CsvExporter.kt`):
+ThermoGuard ya guarda cada viaje en Room (`data/database/Database.kt`, esquema v5) y lo exporta a CSV (`data/repository/CsvExporter.kt`):
 
 - `sessions`: inicio, fin, `simulated`, `scenario`, `deviceName` (nombre Bluetooth del adaptador), máxima y promedio del refrigerante, conteos de alertas, segundos sobre 105 °C, segundos en ralentí, desconexiones y `distanceKm`.
-- `samples`: una fila cada 2 s con `coolantC, rpm, speedKmh, engineLoadPct, voltageV, trendCPerMin, thermalState, dataQuality, atfC, idleTotalSec, idleStreakSec, distanceKm`.
+- `samples`: una fila cada 2 s con `coolantC, rpm, speedKmh, engineLoadPct, voltageV, trendCPerMin, thermalState, dataQuality, atfC, idleTotalSec, idleStreakSec, distanceKm, voltageFlag`.
 - `events`: `WARNING, CRITICAL, DISCONNECT, RECONNECT, MONITORING_LOST, IDLE_ANOMALY, RAPID_RISE`, más `FAN_CYCLE`, `FAN_MISSED` y `AUTO_STOP` que emite `MonitoringService`.
-- En curso (otra rama): columna CSV `voltage_flag` (`OK`, `ISOLATED_GLITCH`, `INTERMITTENT`, `SUSTAINED`) y eventos `VOLTAGE_INTERMITTENT` y `VOLTAGE_SUSTAINED`.
+- Recién llegado a `main` (commit `e6c4574`): `ReadingClassifier`, columna CSV `voltage_flag` (`OK`, `ISOLATED_GLITCH`, `INTERMITTENT`, `SUSTAINED`) y eventos `VOLTAGE_GLITCH` (con el valor crudo descartado), `VOLTAGE_INTERMITTENT` y `VOLTAGE_SUSTAINED`.
 
 Un modelo de lenguaje (local o en la nube, ver [0002](0002-ia-local-prediagnostico.md) y [0003](0003-proveedor-nube-api-key.md)) necesita una entrada estable, pequeña, con unidades explícitas y sin datos personales. El CSV tal cual no sirve: un viaje de una hora son unas 1.800 filas (más de 100 kB de texto), mezcla dos fuentes en `voltage_v` (ver abajo) y no trae el contexto del vehículo ni de los umbrales.
 
 Detalles del código que el contrato tiene que corregir o hacer explícitos:
 
-1. `voltage_v` es el voltaje de la ECU (`0142`) si está fresco en 15 s y, si no, el del adaptador (`ATRV`): `MonitoringService.recordSample`. Un modelo no puede saber cuál de los dos leyó.
+1. `voltage_v` es el voltaje de la ECU (`0142`) si está fresco en 15 s y, si no, el del adaptador (`ATRV`): `MonitoringService.recordSample`. Un modelo no puede saber cuál de los dos leyó. Los eventos `VOLTAGE_*` sí dicen la fuente en el mensaje, pero `voltage_flag` no.
 2. `data_quality` solo describe la frescura del refrigerante (`GOOD`, `STALE`, `NO_DATA`), no la del resto de columnas.
 3. El ATF usa un DID y una fórmula comunitarios sin confirmar (README, sección ATF).
 4. Campo vacío significa "sin dato"; nunca 0. El modelo debe recibir `null`, no 0.
@@ -46,7 +46,7 @@ Opción 3. El paquete que se entrega a cualquier proveedor de IA es un JSON `tg-
 ```json
 {
   "schema": "tg-ai/1",
-  "app": {"name": "ThermoGuard", "version": "x.y.z", "db_schema": 4},
+  "app": {"name": "ThermoGuard", "version": "x.y.z", "db_schema": 5},
   "vehicle": {
     "make": "Mazda", "model": "3 (BL)", "year": 2013,
     "engine": "MZR 2.0 gasolina", "transmission": "automática FS5A-EL",
@@ -112,7 +112,7 @@ Reglas del contrato:
 ### Versión del esquema
 
 - `schema` sigue `tg-ai/<mayor>`. Agregar un campo opcional no sube la versión; quitar, renombrar o cambiar unidades sí.
-- `app.db_schema` lleva la versión de Room (hoy 4) para depurar.
+- `app.db_schema` lleva la versión de Room (hoy 5) para depurar.
 - La versión de los prompts ([spec](../specs/ia-prediagnostico.md)) declara qué versión del esquema espera.
 
 ### Qué nunca sale del teléfono
@@ -136,7 +136,7 @@ Positivas:
 - La evidencia citada por el modelo se verifica automáticamente (columna y rango de `t_s` existen).
 
 Negativas o trabajo derivado:
-- Hay que separar la fuente del voltaje: nueva columna `voltage_source` (`ECU`, `ADAPTER`) o dos columnas `ecu_voltage_v` y `adapter_voltage_v`. Recomendado: dos columnas, porque el voltaje del adaptador (pin 16) y el de la ECU difieren en caídas del cableado. Requiere migración de Room y cambio de `CsvExporter.HEADER`.
+- Hay que separar la fuente del voltaje: nueva columna `voltage_source` (`ECU`, `ADAPTER`) o dos columnas `ecu_voltage_v` y `adapter_voltage_v`. Recomendado: dos columnas, porque el voltaje del adaptador (pin 16) y el de la ECU difieren en caídas del cableado. Requiere migración de Room (v6) y cambio de `CsvExporter.HEADER`.
 - El CSV gana la columna `t_s` (segundos desde el inicio), al final, para no romper a quien lee por posición.
 - Guardar `ATI`, el protocolo (`ATDPN`) y los PID soportados en la sesión (hoy solo viven en memoria, en `MonitorRepository`). Migración de Room.
 - Agregar un perfil del vehículo (marca, modelo, año, motor, caja) editable por el usuario; hoy el Mazda 3 solo está en el README.
