@@ -43,13 +43,13 @@ object MazdaLabRepository {
     fun blockReason(s: MonitorState, now: Long): String? =
         LabSafety.blockReason(s.telemetry.fresh(Metric.SPEED, now), s.ecuOnline, s.thermal.state)
 
-    /** Escribe CSV y JSON en cacheDir/exports (el mismo FileProvider del CSV de sesiones) y devuelve sus uri. */
-    suspend fun export(context: Context, simulated: Boolean): List<Uri> = withContext(Dispatchers.IO) {
+    /** Escribe el JSON (o el CSV) en cacheDir/exports, el mismo FileProvider del CSV de sesiones, y devuelve su uri. */
+    suspend fun export(context: Context, simulated: Boolean, json: Boolean): Uri = withContext(Dispatchers.IO) {
         val s = state.value
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val base = "thermoguard_mazda_lab_${if (simulated) "SIM" else "real"}_" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-        val csv = File(dir, "$base.csv").apply { writeText(LabExport.csv(s)) }
-        val json = File(dir, "$base.json").apply { writeText(LabExport.json(s, ManufacturerPids.VEHICLE)) }
-        listOf(csv, json).map { FileProvider.getUriForFile(context, context.packageName + ".fileprovider", it) }
+        val file = if (json) File(dir, "$base.json").apply { writeText(LabExport.json(s, ManufacturerPids.VEHICLE)) }
+        else File(dir, "$base.csv").apply { writeText(LabExport.csv(s)) }
+        FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
     }
 }

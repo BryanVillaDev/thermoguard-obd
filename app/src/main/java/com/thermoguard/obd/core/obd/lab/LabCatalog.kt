@@ -88,7 +88,7 @@ object MazdaLabCatalog {
 
     val candidates: List<LabCandidate> = listOf(
         LabCandidate(
-            "PCM_03B9", "Orden del electroventilador (FAN_DUTY)", LabEcu.PCM, 0x22, 0x03B9, 2,
+            "PCM_03B9", "Demanda electroventilador", LabEcu.PCM, 0x22, 0x03B9, 2,
             listOf(LabSignal("FAN_DUTY", "Ciclo de trabajo ordenado al electroventilador", "bytes A-B, 16 bits sin signo",
                 "uint16BE × 40 / 13107", "%", 0.0, 200.0) { d -> Decode.u16(d)?.let { it * 40.0 / 13107.0 } }),
             src("366-369"), "from 2019 (BP); dbgfilter to 2019, 2022, from 2025",
@@ -96,7 +96,7 @@ object MazdaLabCatalog {
             "Es la orden electrónica de la PCM, no las RPM físicas del ventilador.",
         ),
         LabCandidate(
-            "PCM_16E9", "Voltaje de salida del generador (ALTT V)", LabEcu.PCM, 0x22, 0x16E9, 2,
+            "PCM_16E9", "Voltaje alternador", LabEcu.PCM, 0x22, 0x16E9, 2,
             listOf(LabSignal("GEN_V", "Voltaje de salida del generador", "bytes A-B, 16 bits sin signo",
                 "uint16BE / 8", "V", 0.0, 8191.875) { d -> Decode.u16(d)?.let { it / 8.0 } }),
             src("746-749"), "sin filtro (todas las generaciones); dbgfilter to 2006, 2008-2010, 2013, 2016, 2017, 2019, 2022, from 2026",
@@ -104,61 +104,61 @@ object MazdaLabCatalog {
             "Valor calculado por la PCM, distinto del voltaje en el borne.",
         ),
         LabCandidate(
-            "PCM_16E8", "Campo del generador (ALTF)", LabEcu.PCM, 0x22, 0x16E8, 2,
+            "PCM_16E8", "Excitación alternador", LabEcu.PCM, 0x22, 0x16E8, 2,
             listOf(LabSignal("GEN_FC", "Duty de control de la bobina de campo del generador", "bytes A-B, 16 bits sin signo",
                 "uint16BE × 200 / 65535", "%", 0.0, 200.0) { d -> Decode.u16(d)?.let { it * 200.0 / 65535.0 } }),
             src("742-745"), "sin filtro (todas las generaciones); dbgfilter to 2006, 2008-2010, 2013, 2016, 2017, 2019, 2022, from 2026",
             "Soportado en las pruebas OBDb 2011 ($TESTS/2011/command_support.yaml#L121) y 2012 ($TESTS/2012/command_support.yaml#L106).",
         ),
         LabCandidate(
-            "PCM_1103", "Relés del electroventilador 1 y 2", LabEcu.PCM, 0x22, 0x1103, 1,
+            "PCM_1103", "Relés electroventilador 1 y 2", LabEcu.PCM, 0x22, 0x1103, 1,
             listOf(bitSignal("FAN1_SW", "Control del relé del ventilador (FAN1)", 5), bitSignal("FAN2_SW", "Control del relé del ventilador (FAN2)", 4)),
             src("638-644"), "to 2009 (BK); dbgfilter to 2006, from 2008",
             "Filtrado a la 1.ª generación (BK). En la prueba OBDb 2011 (BL) no respondió ($TESTS/2011/command_support.yaml#L289).",
             "Estado del control del relé ordenado por la PCM, no confirma giro físico.",
         ),
         LabCandidate(
-            "PCM_0967", "Relé del electroventilador 3", LabEcu.PCM, 0x22, 0x0967, 1,
+            "PCM_0967", "Relé electroventilador 3", LabEcu.PCM, 0x22, 0x0967, 1,
             listOf(bitSignal("FAN3_SW", "Control del relé del ventilador (FAN3)", 5)),
             src("607-610"), "sin filtro; marcado dbg (en depuración) en OBDb",
             "$BL_2011_2012_NEG ($TESTS/2011/command_support.yaml#L283)",
         ),
         LabCandidate(
-            "PCM_1104", "Interruptor de presión del A/C (AC_REQ)", LabEcu.PCM, 0x22, 0x1104, 1,
+            "PCM_1104", "Solicitud aire acondicionado", LabEcu.PCM, 0x22, 0x1104, 1,
             listOf(bitSignal("AC_REQ_SW", "Interruptor de presión del refrigerante del A/C", 7)),
             src("645-648"), "to 2009 (BK); dbgfilter to 2006, from 2008",
             "Filtrado a la 1.ª generación (BK). En la prueba OBDb 2011 (BL) no respondió ($TESTS/2011/command_support.yaml#L290).",
             "OBDb lo nombra \"A/C refrigerant pressure switch\", no solicitud de A/C.",
         ),
         LabCandidate(
-            "PCM_0968", "Testigo del generador (CHRGLP)", LabEcu.PCM, 0x22, 0x0968, 1,
+            "PCM_0968", "Testigo de carga alternador", LabEcu.PCM, 0x22, 0x0968, 1,
             listOf(bitSignal("GEN_CHRGLP", "Testigo de carga del generador", 7)),
             src("611-614"), "to 2009 (BK); dbgfilter to 2006, from 2008",
             "Filtrado a la 1.ª generación (BK). En la prueba OBDb 2011 (BL) no respondió ($TESTS/2011/command_support.yaml#L284).",
         ),
         LabCandidate(
-            "TCM_1E1C", "Temperatura del ATF en el TCM", LabEcu.TCM, 0x22, 0x1E1C, 2, listOf(tft),
+            "TCM_1E1C", "Temperatura transmisión (TCM)", LabEcu.TCM, 0x22, 0x1E1C, 2, listOf(tft),
             src("1051-1054"), "sin filtro; dbgfilter to 2010, 2013, 2016, 2017, 2019, 2022, from 2026",
             "Soportado en las pruebas OBDb 2011 ($TESTS/2011/command_support.yaml#L153) y 2012 ($TESTS/2012/command_support.yaml#L147).",
             "Misma fórmula que la lectura del ATF que la app ya hacía: (A con signo × 256 + B) / 16 = int16BE / 16.",
         ),
         LabCandidate(
-            "PCM_1E1C", "Temperatura del ATF en la PCM", LabEcu.PCM, 0x22, 0x1E1C, 2, listOf(tft),
+            "PCM_1E1C", "Temperatura transmisión (PCM)", LabEcu.PCM, 0x22, 0x1E1C, 2, listOf(tft),
             src("827-830"), "sin filtro; dbgfilter to 2017, from 2019",
             "$BL_2011_2012_NEG ($TESTS/2011/command_support.yaml#L321)",
         ),
         LabCandidate(
-            "TCM_17B3", "Temperatura de la caja, variante (TCM)", LabEcu.TCM, 0x22, 0x17B3, 1, listOf(tftAlt),
+            "TCM_17B3", "Temperatura transmisión, variante (TCM)", LabEcu.TCM, 0x22, 0x17B3, 1, listOf(tftAlt),
             src("1028-1031"), "sin filtro; marcado dbg (en depuración) en OBDb",
             "$BL_2011_2012_NEG ($TESTS/2011/command_support.yaml#L340)",
         ),
         LabCandidate(
-            "PCM_17B3", "Temperatura de la caja, variante (PCM)", LabEcu.PCM, 0x22, 0x17B3, 1, listOf(tftAlt),
+            "PCM_17B3", "Temperatura transmisión, variante (PCM)", LabEcu.PCM, 0x22, 0x17B3, 1, listOf(tftAlt),
             src("775-778"), "sin filtro; marcado dbg (en depuración) en OBDb",
             "En la prueba OBDb 2012 (BL) figura como no soportado ($TESTS/2012/command_support.yaml#L264).",
         ),
         LabCandidate(
-            "PCM_0167", "Refrigerante, sensores 1 y 2 (PID estándar 0167)", LabEcu.PCM, 0x01, 0x67, 3,
+            "PCM_0167", "Segundo sensor refrigerante", LabEcu.PCM, 0x01, 0x67, 3,
             listOf(
                 LabSignal("ECT1", "Refrigerante, sensor 1", "byte B si bit 0 de A", "B − 40", "°C", -40.0, 215.0) { Ect67.sensor1(it) },
                 LabSignal("ECT2", "Refrigerante, sensor 2", "byte C si bit 1 de A", "C − 40", "°C", -40.0, 215.0) { Ect67.sensor2(it) },

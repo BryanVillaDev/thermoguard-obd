@@ -2,11 +2,16 @@ package com.thermoguard.obd.ui.lab
 
 import android.content.ClipData
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.semantics.Role
+import com.thermoguard.obd.ui.theme.LineIcon
+import com.thermoguard.obd.ui.theme.TgIcon
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -99,46 +104,111 @@ fun MazdaPidLabScreen(onBack: () -> Unit) {
     var selected by remember { mutableStateOf(setOf<String>()) }
     var exporting by remember { mutableStateOf(false) }
 
+    /** Escribe el archivo y abre el selector de compartir, como "Compartir CSV" del Historial. */
+    fun share(json: Boolean) = scope.launch {
+        exporting = true
+        runCatching { MazdaLabRepository.export(context, monitor.simulated, json) }
+            .onSuccess { uri ->
+                val send = Intent(Intent.ACTION_SEND).setType(if (json) "application/json" else "text/csv")
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .putExtra(Intent.EXTRA_SUBJECT, "Evidencia Mazda PID Lab")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                send.clipData = ClipData.newRawUri("", uri)
+                context.startActivity(Intent.createChooser(send, "Compartir evidencia"))
+            }
+            .onFailure { Toast.makeText(context, "No se pudo exportar: ${it.message}", Toast.LENGTH_LONG).show() }
+        exporting = false
+    }
+    val hasEvidence = lab.evidence.isNotEmpty() || lab.markers.isNotEmpty()
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        ScreenTitle("Mazda PID Lab", "Experimental · solo lectura", trailing = {
+        ScreenTitle("Mazda PID Lab", "Experimental", trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (monitor.simulated) SimBadge()
+                Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 8.dp)) {
+                    Text("ADAPTADOR", style = LabelCaps, color = Tg.TextSecondary)
+                    Text(lab.identification?.adapter ?: monitor.deviceName ?: "ELM327", color = Tg.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                }
                 TextButton(onClick = onBack) { Text("Volver") }
             }
         })
 
-        LabCard("Antes de empezar") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        // Tarjeta del vehiculo: identidad, modo y avisos; "Identificar ECU" vive aqui.
+        Column(Modifier.fillMaxWidth().glass().padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text("Mazda 3 BL · MZR 2.0", color = Tg.Text, style = MaterialTheme.typography.titleLarge)
+                    Text("Descubrimiento de parámetros propietarios", color = Tg.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                    Text("MODO DIAGNÓSTICO", style = LabelCaps, color = Tg.TextSecondary, modifier = Modifier.padding(top = 6.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).background(Tg.Teal, CircleShape))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Solo lectura", color = Tg.Teal, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                 NotValidatedTag()
                 Spacer(Modifier.width(10.dp))
-                Text(ManufacturerVehicle, color = Tg.Text, style = MaterialTheme.typography.bodyMedium)
+                Text("Ningún parámetro está validado en este vehículo", color = Tg.Text, style = MaterialTheme.typography.bodySmall)
             }
-            Note("Todos los parámetros son experimentales y ninguno está validado en este vehículo. Una respuesta positiva solo confirma " +
-                "que el módulo contesta al identificador, no su significado ni su fórmula. NO DATA no prueba que no exista.")
+            Note("Una respuesta positiva solo confirma que el módulo contesta al identificador, no su significado ni su fórmula. NO DATA no prueba que no exista.")
             Note("Solo con el vehículo estacionado (velocidad 0). Se suspende al moverse, al perder la comunicación o con la temperatura " +
                 "en advertencia. Valide con lo que ocurre solo (ventilador o A/C que se encienden, multímetro, FORScan); nunca fuerce temperaturas altas.")
-            Note("Solo lectura: identificadores de lectura del catálogo, con su fuente. Nada de borrar códigos, sesiones, seguridad ni actuadores.")
             if (block != null) Text("No disponible ahora: $block", color = Tg.Orange, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+            OutlinedButton(
+                onClick = { MazdaLabRepository.update { it.requestIdentify(MazdaLabRepository.blockReason(MonitorRepository.state.value, System.currentTimeMillis())) } },
+                enabled = block == null && !lab.active, modifier = Modifier.padding(top = 8.dp).height(48.dp),
+            ) { Text("Identificar ECU") }
         }
 
-        LabCard("Descubrimiento") {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { MazdaLabRepository.update { it.requestIdentify(MazdaLabRepository.blockReason(MonitorRepository.state.value, System.currentTimeMillis())) } },
-                    enabled = block == null && !lab.active, modifier = Modifier.height(52.dp)) { Text("Identificar ECU") }
-                Button(onClick = { MazdaLabRepository.update { it.requestDiscovery(MazdaLabRepository.blockReason(MonitorRepository.state.value, System.currentTimeMillis())) } },
-                    enabled = block == null && !lab.active, modifier = Modifier.height(52.dp)) { Text("Validar candidatos Mazda") }
-                if (lab.active) OutlinedButton(onClick = { MazdaLabRepository.update { it.stop("Detenido por el usuario") } }, modifier = Modifier.height(52.dp)) { Text("Detener") }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("CANDIDATOS (${MazdaLabCatalog.candidates.size})", style = LabelCaps, color = Tg.TextSecondary, modifier = Modifier.padding(start = 6.dp))
+            for (c in MazdaLabCatalog.candidates) {
+                CandidateCard(
+                    c, lab.candidates[c.key], lab.status(c.key), lab.validations[c.key],
+                    checked = c.key in selected,
+                    onCheck = { on -> selected = if (on) selected + c.key else selected - c.key },
+                    onValidate = { note -> MazdaLabRepository.update { it.markValidated(c.key, note, System.currentTimeMillis()) } },
+                    onClear = { MazdaLabRepository.update { it.clearValidation(c.key) } },
+                )
             }
-            Text(lab.mode.label, color = if (lab.active) Tg.Teal else Tg.TextSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+            Note("Toque una tarjeta para ver el valor experimental y el inspector hexadecimal. Fuente: OBDb Mazda-3 (${MazdaLabCatalog.OBDB_LICENSE}), " +
+                "commit ${MazdaLabCatalog.OBDB_COMMIT.take(7)}. La demanda del electroventilador es la orden de la PCM, no sus RPM físicas.")
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (lab.total > 0) {
-                LinearProgressIndicator(progress = { lab.done.toFloat() / lab.total }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), color = Tg.Silver)
-                Text("Paso ${lab.done} de ${lab.total} · ${lab.positives} con respuesta positiva", color = Tg.TextSecondary,
+                LinearProgressIndicator(progress = { lab.done.toFloat() / lab.total }, modifier = Modifier.fillMaxWidth(), color = Tg.Teal)
+                Text("${lab.mode.label} · paso ${lab.done} de ${lab.total} · ${lab.positives} con respuesta positiva", color = Tg.TextSecondary,
                     style = MaterialTheme.typography.bodySmall.merge(Tg.Tabular))
             }
-            lab.message?.let { Text(it, color = Tg.Yellow, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp)) }
+            lab.message?.let { Text(it, color = Tg.Yellow, style = MaterialTheme.typography.bodyMedium) }
+            if (lab.active) {
+                OutlinedButton(onClick = { MazdaLabRepository.update { it.stop("Detenido por el usuario") } }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Text("Detener (${lab.mode.label.lowercase()})")
+                }
+            } else {
+                Button(
+                    onClick = { MazdaLabRepository.update { it.requestDiscovery(MazdaLabRepository.blockReason(MonitorRepository.state.value, System.currentTimeMillis())) } },
+                    enabled = block == null,
+                    colors = ButtonDefaults.buttonColors(containerColor = Tg.Teal, contentColor = Tg.Background),
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                ) { Text("Validar candidatos Mazda", fontWeight = FontWeight.Bold) }
+            }
+            OutlinedButton(onClick = { share(json = true) }, enabled = !exporting && hasEvidence, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                LineIcon(TgIcon.FILE, color = if (!exporting && hasEvidence) Tg.Text else Tg.TextSecondary, size = 18.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Exportar evidencia JSON")
+            }
+            TextButton(onClick = { share(json = false) }, enabled = !exporting && hasEvidence, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text("Exportar también en CSV")
+            }
+            Note("El JSON lleva cada respuesta hexadecimal original, los errores, los marcadores, el catálogo con sus fuentes y la identificación. Sin VIN. " +
+                "Los datos se pierden al cerrar la app si no se exportan.")
         }
 
         lab.identification?.let { id ->
@@ -155,19 +225,6 @@ fun MazdaPidLabScreen(onBack: () -> Unit) {
                 }
                 Note("El VIN no se lee.")
             }
-        }
-
-        LabCard("Candidatos (${MazdaLabCatalog.candidates.size})") {
-            Note("Fuente: OBDb Mazda-3 (${MazdaLabCatalog.OBDB_LICENSE}), commit ${MazdaLabCatalog.OBDB_COMMIT.take(7)}. FAN_DUTY es la orden de la PCM, no las RPM físicas del ventilador.")
-        }
-        for (c in MazdaLabCatalog.candidates) {
-            CandidateCard(
-                c, lab.candidates[c.key], lab.status(c.key), lab.validations[c.key],
-                checked = c.key in selected,
-                onCheck = { on -> selected = if (on) selected + c.key else selected - c.key },
-                onValidate = { note -> MazdaLabRepository.update { it.markValidated(c.key, note, System.currentTimeMillis()) } },
-                onClear = { MazdaLabRepository.update { it.clearValidation(c.key) } },
-            )
         }
 
         LabCard("Monitoreo en vivo") {
@@ -214,33 +271,9 @@ fun MazdaPidLabScreen(onBack: () -> Unit) {
             }
         }
 
-        LabCard("Evidencia") {
-            Button(
-                onClick = {
-                    scope.launch {
-                        exporting = true
-                        runCatching { MazdaLabRepository.export(context, monitor.simulated) }
-                            .onSuccess { uris ->
-                                val send = Intent(Intent.ACTION_SEND_MULTIPLE).setType("text/plain")
-                                    .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList<Uri>(uris))
-                                    .putExtra(Intent.EXTRA_SUBJECT, "Evidencia Mazda PID Lab")
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                send.clipData = ClipData.newRawUri("", uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
-                                context.startActivity(Intent.createChooser(send, "Compartir evidencia"))
-                            }
-                            .onFailure { Toast.makeText(context, "No se pudo exportar: ${it.message}", Toast.LENGTH_LONG).show() }
-                        exporting = false
-                    }
-                },
-                enabled = !exporting && (lab.evidence.isNotEmpty() || lab.markers.isNotEmpty()),
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text("Exportar evidencia diagnóstica") }
-            Note("CSV y JSON con cada trama original, errores, marcadores, el catálogo con sus fuentes y la identificación. Sin VIN. Los datos se pierden al cerrar la app si no se exportan.")
-        }
     }
 }
 
-private const val ManufacturerVehicle = com.thermoguard.obd.core.obd.ManufacturerPids.VEHICLE
 
 @Composable
 private fun CandidateCard(
@@ -251,43 +284,59 @@ private fun CandidateCard(
     var note by remember { mutableStateOf("") }
     val r = st?.result
     Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(c.name, color = Tg.Text, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            if (validation == null) NotValidatedTag() else Tag("VALIDADO A MANO", Tg.Teal)
-        }
-        Text("${c.ecu.label} ${c.ecu.requestHeader} → ${c.ecu.responseHeader} · ${c.command}", color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall.merge(Tg.Tabular))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).background(statusColor(status), CircleShape))
-            Spacer(Modifier.width(8.dp))
-            Text(status.label + (r?.detail?.let { " · $it" } ?: ""), color = statusColor(status), style = MaterialTheme.typography.bodyMedium)
-        }
-        for (s in c.signals) {
-            val v = r?.takeIf { it.status == ValidationStatus.CANDIDATE_DECODED }?.values?.get(s.id)
-            Text("${s.id}: " + (v?.let { "%.2f %s".format(Locale.US, it, s.unit) } ?: "sin valor"),
-                color = if (v != null) Tg.Yellow else Tg.TextSecondary, style = MaterialTheme.typography.bodyLarge.merge(Tg.Tabular))
-            Text("Fórmula experimental: ${s.formula} (${s.position})", color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
-        }
-        st?.frequencyHz?.let { Text("Actualización: cada %.1f s".format(Locale.US, 1 / it), color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall) }
-        if (c.outsideBlGeneration) Text("OBDb lo filtra a otra generación: ${c.obdbFilter}", color = Tg.Orange, style = MaterialTheme.typography.bodySmall)
-        Text("OBDb en años del BL: ${c.blEvidence}", color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
-        if (c.note.isNotEmpty()) Text(c.note, color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
-        Text(c.source, color = Tg.Grey, style = MaterialTheme.typography.labelSmall)
-        if (status.responded) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked, onCheck)
-                Text("Monitorear en vivo", color = Tg.Text, style = MaterialTheme.typography.bodyMedium)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = if (open) "Cerrar detalle" else "Ver detalle") { open = !open },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(40.dp).background(Tg.Background, CircleShape), contentAlignment = Alignment.Center) {
+                LineIcon(iconFor(c), color = Tg.Silver, size = 22.dp)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(c.name, color = Tg.Text, style = MaterialTheme.typography.titleSmall)
+                Text(c.command, color = Tg.Cold, style = MaterialTheme.typography.bodyMedium.merge(Tg.Tabular))
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(statusText(status), color = statusColor(status), style = MaterialTheme.typography.labelLarge)
+                // Decodificado no es validado: la etiqueta acompana al estado.
+                if (status == ValidationStatus.CANDIDATE_DECODED || status == ValidationStatus.POSITIVE_RESPONSE) {
+                    Spacer(Modifier.height(4.dp))
+                    NotValidatedTag()
+                }
             }
         }
-        if (st != null) {
-            TextButton(onClick = { open = !open }) { Text(if (open) "Ocultar inspector hexadecimal" else "Inspector hexadecimal") }
-            if (open) HexInspector(st)
-        }
-        if (validation != null) {
-            Text("Validado a mano el ${time(validation.at)}: ${validation.note}", color = Tg.Teal, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = onClear) { Text("Quitar validación") }
-        } else if (status.responded) {
-            OutlinedTextField(note, { note = it }, label = { Text("Nota: con qué se contrastó (multímetro, FORScan...)") }, modifier = Modifier.fillMaxWidth())
-            OutlinedButton(onClick = { onValidate(note); note = "" }, enabled = note.isNotBlank()) { Text("Marcar como validado en el vehículo") }
+        if (open) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${c.ecu.label} ${c.ecu.requestHeader} → ${c.ecu.responseHeader}", color = Tg.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall.merge(Tg.Tabular), modifier = Modifier.weight(1f))
+                if (validation == null) NotValidatedTag() else Tag("VALIDADO A MANO", Tg.Teal)
+            }
+            r?.detail?.let { Text(it, color = statusColor(status), style = MaterialTheme.typography.bodySmall) }
+            for (s in c.signals) {
+                val v = r?.takeIf { it.status == ValidationStatus.CANDIDATE_DECODED }?.values?.get(s.id)
+                Text("${s.id}: " + (v?.let { "%.2f %s".format(Locale.US, it, s.unit) } ?: "sin valor"),
+                    color = if (v != null) Tg.Yellow else Tg.TextSecondary, style = MaterialTheme.typography.bodyLarge.merge(Tg.Tabular))
+                Text("Fórmula experimental: ${s.formula} (${s.position})", color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+            st?.frequencyHz?.let { Text("Actualización: cada %.1f s".format(Locale.US, 1 / it), color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall) }
+            if (c.outsideBlGeneration) Text("OBDb lo filtra a otra generación: ${c.obdbFilter}", color = Tg.Orange, style = MaterialTheme.typography.bodySmall)
+            Text("OBDb en años del BL: ${c.blEvidence}", color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            if (c.note.isNotEmpty()) Text(c.note, color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            Text(c.source, color = Tg.Grey, style = MaterialTheme.typography.labelSmall)
+            if (status.responded) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked, onCheck)
+                    Text("Monitorear en vivo", color = Tg.Text, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (st != null) HexInspector(st) else Text("Sin consultar todavía: el inspector aparece con la primera respuesta.", color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            if (validation != null) {
+                Text("Validado a mano el ${time(validation.at)}: ${validation.note}", color = Tg.Teal, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onClear) { Text("Quitar validación") }
+            } else if (status.responded) {
+                OutlinedTextField(note, { note = it }, label = { Text("Nota: con qué se contrastó (multímetro, FORScan...)") }, modifier = Modifier.fillMaxWidth())
+                OutlinedButton(onClick = { onValidate(note); note = "" }, enabled = note.isNotBlank()) { Text("Marcar como validado en el vehículo") }
+            }
         }
     }
 }
@@ -331,12 +380,30 @@ private fun Tag(text: String, color: Color) = Text(
     modifier = Modifier.background(color, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp),
 )
 
+/** Estado corto de la tarjeta; el detalle (NRC, error del adaptador) va al expandir. */
+private fun statusText(s: ValidationStatus) = when (s) {
+    ValidationStatus.NOT_TESTED -> "Pendiente"
+    ValidationStatus.POSITIVE_RESPONSE -> "Responde"
+    ValidationStatus.CANDIDATE_DECODED -> "Decodificado"
+    ValidationStatus.NEGATIVE_RESPONSE -> "Respuesta negativa"
+    ValidationStatus.NO_DATA -> "Sin datos"
+    ValidationStatus.TIMEOUT, ValidationStatus.ADAPTER_ERROR, ValidationStatus.INVALID_PAYLOAD -> "Error"
+    ValidationStatus.VEHICLE_VALIDATED -> "Validado en el vehículo"
+}
+
 private fun statusColor(s: ValidationStatus) = when (s) {
-    ValidationStatus.CANDIDATE_DECODED, ValidationStatus.POSITIVE_RESPONSE -> Tg.Yellow
-    ValidationStatus.VEHICLE_VALIDATED -> Tg.Teal
-    ValidationStatus.NEGATIVE_RESPONSE, ValidationStatus.NO_DATA -> Tg.TextSecondary
-    ValidationStatus.NOT_TESTED -> Tg.Grey
-    else -> Tg.Orange
+    ValidationStatus.NOT_TESTED, ValidationStatus.NO_DATA -> Tg.Grey
+    ValidationStatus.POSITIVE_RESPONSE, ValidationStatus.CANDIDATE_DECODED, ValidationStatus.VEHICLE_VALIDATED -> Tg.Teal
+    ValidationStatus.NEGATIVE_RESPONSE -> Tg.Orange
+    ValidationStatus.TIMEOUT, ValidationStatus.ADAPTER_ERROR, ValidationStatus.INVALID_PAYLOAD -> Tg.Critical
+}
+
+private fun iconFor(c: LabCandidate): TgIcon = when (c.id) {
+    0x03B9, 0x1103, 0x0967 -> TgIcon.FAN
+    0x16E9, 0x0968 -> TgIcon.BOLT
+    0x16E8 -> TgIcon.TREND
+    0x1104 -> TgIcon.SNOW
+    else -> TgIcon.THERMO
 }
 
 private fun time(ms: Long) = SimpleDateFormat("HH:mm:ss", Locale("es", "CO")).format(Date(ms))
