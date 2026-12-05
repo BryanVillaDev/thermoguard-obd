@@ -417,44 +417,6 @@ private fun DataAge(status: ThermalStatus) {
 // ---------- Overlay ----------
 
 /** Activa o desactiva el indicador flotante; pide el permiso de superposicion si falta. */
-@Composable
-fun OverlayControls(vm: DashboardViewModel, settings: AppSettings, permissionMissing: Boolean, showLockToggle: Boolean = false) {
-    val context = LocalContext.current
-    var explain by remember { mutableStateOf(false) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (Settings.canDrawOverlays(context)) {
-            explain = false
-            vm.setOverlayEnabled(true)
-        }
-    }
-    SectionCard("Indicador flotante") {
-        Text("Muestra la temperatura encima de otras apps, por ejemplo el navegador.", color = TgTextSecondary, style = MaterialTheme.typography.bodyMedium)
-        SwitchRow("Mostrar indicador flotante", settings.overlayEnabled) { on ->
-            when {
-                !on -> vm.setOverlayEnabled(false)
-                Settings.canDrawOverlays(context) -> vm.setOverlayEnabled(true)
-                else -> { explain = true }
-            }
-        }
-        if (showLockToggle) {
-            SwitchRow("Modo configuración: permite arrastrar", !settings.overlayLocked) { drag ->
-                vm.updateOverlay { setOverlayLocked(!drag) }
-            }
-            Text("Desactívalo al conducir: así el indicador no recibe toques.", color = TgTextSecondary, style = MaterialTheme.typography.bodySmall)
-        }
-        if (explain || permissionMissing) {
-            WarningCard(
-                "Falta el permiso de superposición",
-                "Android exige autorizar \"Mostrar sobre otras apps\" para ThermoGuard. Se abrirá la pantalla del sistema: activa el permiso y vuelve.",
-            ) {
-                Button({
-                    launcher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
-                }) { Text("Abrir permiso") }
-            }
-        }
-    }
-}
-
 // ---------- Estado vacio ----------
 
 @Composable
