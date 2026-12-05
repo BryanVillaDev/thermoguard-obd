@@ -45,7 +45,7 @@ object Notifications {
         }
         // AlertNotifier reproduce el audio y la vibracion: los canales van sin sonido propio.
         val warning = NotificationChannel(CH_WARNING, "Advertencias de temperatura", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Temperatura elevada, subida rápida o anomalía en ralentí"
+            description = "Temperatura elevada, subida rápida, anomalía en ralentí o posible fallo del electroventilador"
             setSound(null, null)
             enableVibration(false)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
@@ -108,6 +108,7 @@ object Notifications {
             lost -> "Monitorización perdida"
             d.reason == AlertReason.IDLE_ANOMALY -> "Anomalía térmica en ralentí"
             d.reason == AlertReason.RAPID_RISE -> "Subida rápida de temperatura"
+            d.reason == AlertReason.FAN_MISSED -> "Posible fallo del electroventilador"
             else -> "Temperatura elevada"
         }
         val message = d.message.ifBlank { AlertMessages.forReason(d.reason) }

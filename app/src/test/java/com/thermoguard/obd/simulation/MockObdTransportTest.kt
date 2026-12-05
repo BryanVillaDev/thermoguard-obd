@@ -135,5 +135,19 @@ class MockObdTransportTest {
         assertTrue(sudden.coolantC!! < 95)
         now = 31_000L
         assertTrue(sudden.coolantC!! > 110)
+
+        // Los escenarios del electroventilador van en tiempo real aunque la escala sea 10x.
+        now = 0L
+        val fan = SimulatedVehicle(SimScenario.FAN_CYCLING_OK, 10.0) { now }
+        assertEquals(95.0, fan.coolantC!!, 0.5)
+        now = 120_000L
+        assertEquals(100.0, fan.coolantC!!, 0.5)
+        now = 150_000L
+        assertEquals(95.0, fan.coolantC!!, 0.5)
+        assertEquals(0.0, fan.speedKmh!!, 0.0)
+        now = 0L
+        val failing = SimulatedVehicle(SimScenario.FAN_FAILURE, 10.0) { now }
+        now = 30 * 60_000L
+        assertEquals(112.0, failing.coolantC!!, 0.5)
     }
 }

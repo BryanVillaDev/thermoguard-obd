@@ -2,6 +2,7 @@ package com.thermoguard.obd.data.repository
 
 import com.thermoguard.obd.core.alerts.AlertDecision
 import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
+import com.thermoguard.obd.core.thermal.FanCycleStatus
 import com.thermoguard.obd.core.thermal.ThermalStatus
 import com.thermoguard.obd.simulation.SimScenario
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +56,8 @@ data class MonitorState(
     val appVisible: Boolean = false,
     val dtc: DtcReport? = null,
     val now: Long = 0,
+    /** Ciclos del electroventilador inferidos por temperatura. */
+    val fan: FanCycleStatus = FanCycleStatus(),
 ) {
     val btConnected get() = phase == ConnectionPhase.INITIALIZING || phase == ConnectionPhase.ECU_ONLINE || phase == ConnectionPhase.ECU_NO_RESPONSE
     val ecuOnline get() = phase == ConnectionPhase.ECU_ONLINE

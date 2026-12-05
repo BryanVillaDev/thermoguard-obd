@@ -24,7 +24,8 @@ class SimulatedVehicle(
     private val realSec get() = realElapsedMs() / 1000.0
 
     /** Vehiculo detenido al ralenti en este escenario. */
-    private val stopped get() = scenario == SimScenario.TRAFFIC_JAM_115
+    private val stopped get() = scenario == SimScenario.TRAFFIC_JAM_115 ||
+        scenario == SimScenario.FAN_CYCLING_OK || scenario == SimScenario.FAN_FAILURE
 
     /** Enlace Bluetooth caido: en BT_DISCONNECT cae a los 20 s reales, vuelve a los 8 s y se repite cada 60 s. */
     val isLinkDown: Boolean
@@ -55,6 +56,11 @@ class SimulatedVehicle(
             SimScenario.RECOVERY -> 92 + 16 * exp(-m / 2.5)
             SimScenario.RAPID_RISE -> minOf(96 + 5 * m, 112.0)
             SimScenario.SUDDEN_CRITICAL -> if (realSec < 30) 94.0 else 112.0
+            // Ciclos del electroventilador en tiempo real: el detector mide ventanas en segundos reales.
+            SimScenario.FAN_CYCLING_OK -> fanSawtooth(realSec)
+            SimScenario.FAN_FAILURE ->
+                if (realSec < 3 * FAN_PERIOD_SEC) fanSawtooth(realSec)
+                else minOf(95 + 2.5 * (realSec - 3 * FAN_PERIOD_SEC) / 60, 112.0)
             else -> 93 + 1.5 * sin(2 * PI * m / 3)
         }
         return base + noise(1, 0.3)
@@ -85,6 +91,17 @@ class SimulatedVehicle(
 
     /** Voltaje en el pin 16 del adaptador (ATRV): con la ECU muda se simula contacto sin motor. */
     val adapterVoltage: Double get() = if (ecuResponds) (14.1 + noise(7, 0.1)) else 12.4
+
+    /** Sube de 95 a 100 °C en 120 s (2,5 °C/min, sin disparar subida rapida) y baja a 95 en 30 s. */
+    private fun fanSawtooth(sec: Double): Double {
+        val p = sec % FAN_PERIOD_SEC
+        return if (p < FAN_RISE_SEC) 95 + 5 * p / FAN_RISE_SEC else 100 - 5 * (p - FAN_RISE_SEC) / (FAN_PERIOD_SEC - FAN_RISE_SEC)
+    }
+
+    private companion object {
+        const val FAN_RISE_SEC = 120.0
+        const val FAN_PERIOD_SEC = 150.0
+    }
 
     /** Ruido determinista: constante dentro de cada segundo real, distinto por canal y escenario. */
     private fun noise(channel: Int, amp: Double): Double =

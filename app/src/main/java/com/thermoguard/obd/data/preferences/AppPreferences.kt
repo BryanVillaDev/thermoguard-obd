@@ -115,4 +115,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setOverlayLocked(v: Boolean) = context.dataStore.edit { it[K.overlayLocked] = v }
     suspend fun setOverlayPosition(x: Int, y: Int) = context.dataStore.edit { it[K.overlayX] = x; it[K.overlayY] = y }
     suspend fun setSimTimeScale(v: Int) = context.dataStore.edit { it[K.simScale] = v }
+
+    // --- Ciclos del electroventilador: picos aprendidos, solo de sesiones reales ---
+    private val fanPeaksKey = stringPreferencesKey("fan_peaks")
+
+    suspend fun fanPeaks(): List<Double> =
+        context.dataStore.data.first()[fanPeaksKey]?.split(',')?.mapNotNull { it.toDoubleOrNull() }.orEmpty()
+
+    suspend fun setFanPeaks(peaks: List<Double>) = context.dataStore.edit { it[fanPeaksKey] = peaks.joinToString(",") }
 }
