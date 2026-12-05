@@ -419,9 +419,16 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
         lastDelta = delta
         pairDeltas.addLast(-delta)
         while (pairDeltas.size > config.offsetWindowPairs) pairDeltas.removeFirst()
-        offset = pairDeltas.takeIf { it.size >= config.offsetMinPairs }?.toList()?.let { d ->
-            val m = median(d)
-            m.takeIf { abs(m) > config.maxDiscrepancyV && median(d.map { abs(it - m) }) <= config.offsetMaxMadV }
+        if (pairDeltas.size >= config.offsetMinPairs) {
+            val m = median(pairDeltas)
+            val prevOff = offset
+            offset = when {
+                abs(m) > config.maxDiscrepancyV && median(pairDeltas.map { abs(it - m) }) <= config.offsetMaxMadV -> m
+                // El ruido de la marcha minima sube la dispersion: el desfase ya establecido se conserva
+                // mientras la mediana no se aparte de el.
+                prevOff != null && abs(m - prevOff) <= config.offsetToleranceV -> prevOff
+                else -> null
+            }
         }
         val off = offset
         if (off != null && reportedOffset.let { it == null || abs(it - off) > config.offsetToleranceV }) {

@@ -139,6 +139,18 @@ class ElectricalMonitoringEngineTest {
         assertEquals(VoltageSource.ECU, alone.single { it.type == ElectricalEventType.OVERVOLTAGE_UNCORROBORATED }.source)
     }
 
+    /** Viaje real del 5 de diciembre, 18:10: en marcha minima a 101 °C la dispersion sube y el desfase no debe perderse. */
+    @Test fun establishedOffsetSurvivesNoisyIdle() {
+        val e = ElectricalMonitoringEngine()
+        e.trip(0, 20, { 13.9 }, { _, v -> v + 2.3 })
+        assertEquals(2.3, e.offset!!, 0.05)
+        // Pares desfasados en el tiempo: la ECU cae y se recupera entre lecturas, el ATRV con 0,1 V de resolucion.
+        val jitter = listOf(0.0, 0.5, -0.4, 0.3, -0.3, 0.6, -0.5)
+        val ev = e.trip(20 * 5 * s, 40, { i -> 13.4 + jitter[i % 7] }, { i, v -> v + 2.3 + jitter[(i + 3) % 7] })
+        assertEquals(2.3, e.offset!!, 0.4)
+        assertTrue(ev.events().none { it.type == ElectricalEventType.OVERVOLTAGE_UNCORROBORATED })
+    }
+
     @Test fun noisyDifferencesAreNotASystematicOffset() {
         val e = ElectricalMonitoringEngine()
         val diffs = listOf(0.1, 1.5, -0.8, 2.0, 0.3, 1.2, -0.5, 0.9)
