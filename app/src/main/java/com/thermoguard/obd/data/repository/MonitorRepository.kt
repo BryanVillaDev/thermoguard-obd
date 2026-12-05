@@ -51,6 +51,8 @@ data class MonitorState(
     /** El overlay se pidio pero falta el permiso (revocado o nunca concedido). */
     val overlayPermissionMissing: Boolean = false,
     val dtcInProgress: Boolean = false,
+    /** La Activity esta al frente (el overlay se oculta para no tapar la app). */
+    val appVisible: Boolean = false,
     val dtc: DtcReport? = null,
     val now: Long = 0,
 ) {

@@ -177,6 +177,7 @@ class MonitoringService : Service() {
             )
             MonitorRepository.update {
                 MonitorState(
+                    appVisible = it.appVisible,
                     running = true,
                     simulated = simulated,
                     scenario = (source as? Source.Sim)?.scenario,
@@ -206,9 +207,11 @@ class MonitoringService : Service() {
         var everConnected = false
         while (coroutineContext.isActive) {
             val transport = factory()
+            var opened = false
             try {
                 setPhase(ConnectionPhase.CONNECTING, if (attempt > 0) "Intento ${attempt + 1}" else "")
                 transport.open()
+                opened = true
                 if (everConnected) event("RECONNECT", "Enlace restablecido")
                 everConnected = true
                 attempt = 0
@@ -240,7 +243,8 @@ class MonitoringService : Service() {
             if (!coroutineContext.isActive) break
             val now = System.currentTimeMillis()
             engine.onConnectionChanged(false, now)
-            if (everConnected) event("DISCONNECT", "Conexion con el adaptador perdida")
+            // Solo cuenta la caida de un enlace que llego a abrirse, no cada reintento fallido.
+            if (opened) event("DISCONNECT", "Conexion con el adaptador perdida")
             attempt++
             val wait = ReconnectBackoff.delayFor(attempt)
             MonitorRepository.update {
@@ -420,7 +424,12 @@ class MonitoringService : Service() {
     /** Muestra u oculta el overlay segun preferencia y permiso; si falta el permiso se informa. */
     private fun syncOverlay() {
         val running = MonitorRepository.state.value.running
-        if (settings.overlayEnabled && running) {
+        // Con la app al frente el overlay sobra y tapa la propia interfaz.
+        val appVisible = MonitorRepository.state.value.appVisible
+        if (settings.overlayEnabled && running && appVisible) {
+            overlay.hide()
+            MonitorRepository.update { it.copy(overlayVisible = false, overlayPermissionMissing = !Settings.canDrawOverlays(this)) }
+        } else if (settings.overlayEnabled && running) {
             if (Settings.canDrawOverlays(this)) {
                 overlay.show(settings)
                 MonitorRepository.update { it.copy(overlayVisible = true, overlayPermissionMissing = false) }
@@ -448,7 +457,7 @@ class MonitoringService : Service() {
         notifier.stopAll()
         overlay.hide()
         releaseWakeLock()
-        MonitorRepository.update { MonitorState(dtc = it.dtc) }
+        MonitorRepository.update { MonitorState(dtc = it.dtc, appVisible = it.appVisible) }
         if (stopService) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -482,7 +491,7 @@ class MonitoringService : Service() {
                 CoroutineScope(Dispatchers.IO).launch { rec.finish(id, System.currentTimeMillis(), engine.status) }
             }
         }
-        MonitorRepository.update { MonitorState(dtc = it.dtc) }
+        MonitorRepository.update { MonitorState(dtc = it.dtc, appVisible = it.appVisible) }
         scope.cancel()
         super.onDestroy()
     }

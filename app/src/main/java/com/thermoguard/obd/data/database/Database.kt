@@ -91,7 +91,29 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
 
         fun get(context: Context): ThermoGuardDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ThermoGuardDatabase::class.java, "thermoguard.db")
+                .addCallback(closeOrphans)
                 .build().also { instance = it }
+        }
+
+        /**
+         * Al abrir la base en un proceso nuevo ninguna sesion puede estar en curso: las que quedaron
+         * abiertas (Android mato el proceso, reinstalacion) se cierran con lo que alcanzo a guardarse.
+         */
+        private val closeOrphans = object : Callback() {
+            override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    UPDATE sessions SET
+                      endedAt = COALESCE((SELECT MAX(timestamp) FROM samples WHERE sessionId = sessions.id), startedAt),
+                      maxCoolantC = (SELECT MAX(coolantC) FROM samples WHERE sessionId = sessions.id),
+                      avgCoolantC = (SELECT AVG(coolantC) FROM samples WHERE sessionId = sessions.id),
+                      warningCount = (SELECT COUNT(*) FROM events WHERE sessionId = sessions.id AND type IN ('WARNING','IDLE_ANOMALY','RAPID_RISE')),
+                      criticalCount = (SELECT COUNT(*) FROM events WHERE sessionId = sessions.id AND type = 'CRITICAL'),
+                      disconnectCount = (SELECT COUNT(*) FROM events WHERE sessionId = sessions.id AND type = 'DISCONNECT')
+                    WHERE endedAt IS NULL
+                    """.trimIndent()
+                )
+            }
         }
     }
 }

@@ -52,6 +52,7 @@ import com.thermoguard.obd.ui.dashboard.DashboardViewModel
 import com.thermoguard.obd.ui.dashboard.DrivingModeScreen
 import com.thermoguard.obd.ui.dashboard.WarningCard
 import com.thermoguard.obd.ui.diagnostics.DiagnosticsScreen
+import com.thermoguard.obd.service.MonitoringService
 import com.thermoguard.obd.ui.history.HistoryScreen
 import com.thermoguard.obd.ui.settings.SettingsScreen
 import com.thermoguard.obd.ui.theme.TgTeal
@@ -76,6 +77,22 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent { ThermoGuardTheme { AppScaffold() } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        setAppVisible(true)
+    }
+
+    override fun onStop() {
+        setAppVisible(false)
+        super.onStop()
+    }
+
+    /** El servicio oculta el overlay mientras la app esta al frente y lo vuelve a mostrar al salir. */
+    private fun setAppVisible(visible: Boolean) {
+        MonitorRepository.update { it.copy(appVisible = visible) }
+        MonitoringService.send(this, MonitoringService.ACTION_SYNC_OVERLAY)
     }
 }
 

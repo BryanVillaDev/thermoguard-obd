@@ -104,7 +104,7 @@ El servicio es el dueño de la conexión, el sondeo, el motor térmico, las aler
 
 ## Estado de las pruebas
 
-Las pruebas unitarias cubren el parsing ELM327, la decodificación de PIDs, los bitmaps de PIDs soportados, la tendencia, los estados térmicos, la histéresis, la escalada de alertas, los datos obsoletos, el backoff de reconexión y la priorización del sondeo. El flujo completo se probó con el simulador. **La conexión con un vehículo real no ha sido verificada todavía**: repórtala en un issue si la pruebas.
+Las pruebas unitarias cubren el parsing ELM327, la decodificación de PIDs, los bitmaps de PIDs soportados, la tendencia, los estados térmicos, la histéresis, la escalada de alertas, los datos obsoletos, el backoff de reconexión y la priorización del sondeo. El flujo completo se probó con el simulador en un emulador Android 15: arranque del servicio, panel, alerta crítica con la app minimizada, reconocimiento de alarma, desconexión y reconexión automática, datos desactualizados (indicador en gris y alerta de pérdida a los 10 s), overlay sobre otras apps, historial y exportación CSV. **La conexión con un ELM327 y un vehículo real no ha sido verificada todavía**, ni el sonido en un teléfono físico: repórtalo en un issue si lo pruebas.
 
 ## Licencia
 
