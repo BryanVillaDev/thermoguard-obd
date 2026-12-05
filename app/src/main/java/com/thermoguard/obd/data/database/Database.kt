@@ -29,6 +29,8 @@ data class SessionEntity(
     val secondsAbove105: Double = 0.0,
     val secondsIdleEngineOn: Double = 0.0,
     val disconnectCount: Int = 0,
+    /** v3. Km del viaje (velocidad integrada, acotada por el contador 0131 si existe). */
+    val distanceKm: Double? = null,
 )
 
 @Entity(
@@ -53,6 +55,8 @@ data class SampleEntity(
     /** v2. Segundos detenido con motor encendido: acumulado de la sesion y de la detencion actual. */
     val idleTotalSec: Double? = null,
     val idleStreakSec: Double? = null,
+    /** v3. Km acumulados del viaje hasta esta muestra. */
+    val distanceKm: Double? = null,
 )
 
 @Entity(
@@ -87,7 +91,7 @@ interface SessionDao {
     @Query("SELECT COUNT(*) FROM events WHERE sessionId = :id AND type = :type") suspend fun countEvents(id: Long, type: String): Int
 }
 
-@Database(entities = [SessionEntity::class, SampleEntity::class, EventEntity::class], version = 2, exportSchema = true)
+@Database(entities = [SessionEntity::class, SampleEntity::class, EventEntity::class], version = 3, exportSchema = true)
 abstract class ThermoGuardDatabase : RoomDatabase() {
     abstract fun sessions(): SessionDao
 
@@ -96,7 +100,7 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
 
         fun get(context: Context): ThermoGuardDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ThermoGuardDatabase::class.java, "thermoguard.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(closeOrphans)
                 .build().also { instance = it }
         }
@@ -106,6 +110,13 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE samples ADD COLUMN atfC REAL")
                 db.execSQL("ALTER TABLE samples ADD COLUMN idleTotalSec REAL")
                 db.execSQL("ALTER TABLE samples ADD COLUMN idleStreakSec REAL")
+            }
+        }
+
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN distanceKm REAL")
+                db.execSQL("ALTER TABLE samples ADD COLUMN distanceKm REAL")
             }
         }
 
@@ -123,7 +134,8 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
                       avgCoolantC = (SELECT AVG(coolantC) FROM samples WHERE sessionId = sessions.id),
                       warningCount = (SELECT COUNT(*) FROM events WHERE sessionId = sessions.id AND type IN ('WARNING','IDLE_ANOMALY','RAPID_RISE')),
                       criticalCount = (SELECT COUNT(*) FROM events WHERE sessionId = sessions.id AND type = 'CRITICAL'),
-                      disconnectCount = (SELECT COUNT(*) FROM events WHERE sessionId = sessions.id AND type = 'DISCONNECT')
+                      disconnectCount = (SELECT COUNT(*) FROM events WHERE sessionId = sessions.id AND type = 'DISCONNECT'),
+                      distanceKm = (SELECT MAX(distanceKm) FROM samples WHERE sessionId = sessions.id)
                     WHERE endedAt IS NULL
                     """.trimIndent()
                 )

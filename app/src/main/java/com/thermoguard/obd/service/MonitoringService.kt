@@ -30,6 +30,7 @@ import com.thermoguard.obd.core.obd.ReconnectBackoff
 import com.thermoguard.obd.core.telemetry.Availability
 import com.thermoguard.obd.core.telemetry.DataQuality
 import com.thermoguard.obd.core.telemetry.PollingScheduler
+import com.thermoguard.obd.core.telemetry.TripDistance
 import com.thermoguard.obd.core.telemetry.Sample
 import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
 import com.thermoguard.obd.core.thermal.FanCycleDetector
@@ -85,6 +86,7 @@ class MonitoringService : Service() {
     private val engine = ThermalAnalysisEngine()
     private val policy = AlertPolicy()
     private var fan = FanCycleDetector()
+    private var trip = TripDistance()
     private var recorder: SessionRecorder? = null
     private var monitorJob: Job? = null
     private var tickerJob: Job? = null
@@ -164,6 +166,7 @@ class MonitoringService : Service() {
             settings = prefs.current()
             engine.config = settings.thermal
             engine.reset()
+            trip = TripDistance()
             policy.reset()
             // Lo aprendido solo viene de sesiones reales; el simulador arranca de cero y no guarda.
             fan = if (source is Source.Sim) FanCycleDetector(simulated = true) else FanCycleDetector(storedPeaks = prefs.fanPeaks())
@@ -302,7 +305,11 @@ class MonitoringService : Service() {
             snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
             when (m) {
                 Metric.COOLANT -> { engine.onCoolant(v, ts); onFanSample(v, ts, snapshot) }
-                Metric.SPEED, Metric.RPM -> engine.onVehicleContext(snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts), ts)
+                Metric.SPEED, Metric.RPM -> {
+                    engine.onVehicleContext(snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts), ts)
+                    if (m == Metric.SPEED) trip.onSpeed(v, ts)
+                }
+                Metric.DISTANCE_SINCE_CLEAR -> trip.onDistanceSinceClear(v)
                 else -> {}
             }
 
@@ -418,6 +425,7 @@ class MonitoringService : Service() {
                 atfC = t.fresh(Metric.ATF_TEMP, now, 15_000),
                 idleTotalSec = status.secondsIdleEngineOn,
                 idleStreakSec = status.idleStreakSec,
+                distanceKm = trip.km,
                 thermalState = status.state.name,
                 dataQuality = when {
                     status.lastValidAt == null -> "NO_DATA"
@@ -481,7 +489,7 @@ class MonitoringService : Service() {
         val rec = recorder
         recorder = null
         if (rec != null && s.sessionId != null) {
-            withContext(NonCancellable + Dispatchers.IO) { rec.finish(s.sessionId, System.currentTimeMillis(), engine.status) }
+            withContext(NonCancellable + Dispatchers.IO) { rec.finish(s.sessionId, System.currentTimeMillis(), engine.status, trip.km) }
         }
         notifier.stopAll()
         overlay.hide()
@@ -517,7 +525,7 @@ class MonitoringService : Service() {
         recorder?.let { rec ->
             s.sessionId?.let { id ->
                 // Cierre rapido de la sesion si el sistema destruye el servicio.
-                CoroutineScope(Dispatchers.IO).launch { rec.finish(id, System.currentTimeMillis(), engine.status) }
+                CoroutineScope(Dispatchers.IO).launch { rec.finish(id, System.currentTimeMillis(), engine.status, trip.km) }
             }
         }
         MonitorRepository.update { MonitorState(dtc = it.dtc, appVisible = it.appVisible) }

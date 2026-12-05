@@ -16,6 +16,9 @@ enum class Metric(
     INTAKE_TEMP(0x0F, "Temp. admision", "°C", 8000),
     OIL_TEMP(0x5C, "Temp. aceite", "°C", 8000),
 
+    /** Km desde que se borraron los codigos (contador de la ECU, entero): acota los km del viaje. */
+    DISTANCE_SINCE_CLEAR(0x31, "Distancia (contador ECU)", "km", 30_000),
+
     /** Voltaje medido por el adaptador en su pin 16 (ATRV), no por la ECU. */
     ADAPTER_VOLTAGE(-1, "Voltaje adaptador", "V", 5000),
 
@@ -50,6 +53,7 @@ object PidDecoder {
             Metric.SPEED -> if (need(1)) d[0].toDouble() else null
             Metric.ENGINE_LOAD -> if (need(1)) d[0] * 100.0 / 255.0 else null
             Metric.ECU_VOLTAGE -> if (need(2)) (256.0 * d[0] + d[1]) / 1000.0 else null
+            Metric.DISTANCE_SINCE_CLEAR -> if (need(2)) 256.0 * d[0] + d[1] else null
             Metric.ADAPTER_VOLTAGE -> null
             // shortcut: formula comunitaria (SIGNED(A)*256+B)/16 sin confirmar en el BL; el CSV guarda 2 decimales
             // para recuperar el crudo (valor*16) y recalibrar con una lectura de referencia.

@@ -17,7 +17,7 @@ class CsvExporterTest {
     @Test fun headerIsExact() {
         val first = CsvExporter.toCsv(emptyList()).lines().first()
         assertEquals(
-            "timestamp,coolant_temp_c,rpm,speed_kmh,engine_load_pct,voltage_v,thermal_trend_c_min,thermal_state,data_quality,atf_temp_c,idle_total_s,idle_streak_s",
+            "timestamp,coolant_temp_c,rpm,speed_kmh,engine_load_pct,voltage_v,thermal_trend_c_min,thermal_state,data_quality,atf_temp_c,idle_total_s,idle_streak_s,distance_km",
             first,
         )
     }
@@ -27,7 +27,7 @@ class CsvExporterTest {
         Locale.setDefault(Locale.forLanguageTag("es-CO")) // usa coma decimal; el CSV no debe
         try {
             val row = CsvExporter.toCsv(listOf(sample(null, 812.0)), ZoneOffset.ofHours(-5)).lines()[1]
-            assertEquals("1969-12-31T19:00:00-05:00,,812,,35.3,14.10,0.50,NORMAL,OK,,,", row)
+            assertEquals("1969-12-31T19:00:00-05:00,,812,,35.3,14.10,0.50,NORMAL,OK,,,,", row)
         } finally {
             Locale.setDefault(previous)
         }
@@ -37,6 +37,6 @@ class CsvExporterTest {
         val row = CsvExporter.toCsv(listOf(sample(98.5, null)), ZoneOffset.UTC).lines()[1].split(',')
         assertEquals("98.5", row[1])
         assertEquals("", row[2])
-        assertEquals(12, row.size)
+        assertEquals(13, row.size)
     }
 }

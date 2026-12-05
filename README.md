@@ -29,6 +29,10 @@ En el Mazda 3 BL 2.0 automático (caja FS5A-EL) el manual de taller lista la TFT
 
 El panel muestra la detención actual con motor encendido (velocidad ≤ 5 km/h y RPM > 300), cuánto subió el refrigerante desde que empezó y el total del viaje. El CSV trae `idle_total_s` (acumulado) e `idle_streak_s` (detención actual) en cada fila para correlacionarlos con la temperatura.
 
+## Km recorridos
+
+Sin GPS ni permisos de ubicación. Cada viaje suma la velocidad del PID `010D` en el tiempo (décimas de km). Si la ECU entrega el contador `0131` (km desde el último borrado de códigos, en km enteros), se lee al inicio y cada 30 s y acota el total: lo que se recorrió durante un corte de Bluetooth no se pierde y el error del velocímetro no pasa de 1 km. El odómetro total (`01A6`) solo existe en carros de 2019 en adelante. El Historial muestra los km de cada viaje y el total; el CSV trae `distance_km` acumulado en cada fila.
+
 ## Lo que OBD-II genérico no puede decir
 
 No es posible conocer por OBD-II genérico las RPM reales del electroventilador, la presión ni el nivel del aceite ni el nivel del refrigerante. La app no los muestra ni los estima. Tampoco diagnostica que el electroventilador esté dañado: solo señala patrones compatibles con un problema de refrigeración.
@@ -97,7 +101,7 @@ Límites: no funciona tras "Forzar detención" hasta volver a abrir la app; requ
 - **Modo conducción**: solo temperatura, estado y tendencia en grande. No requiere interacción con el vehículo en movimiento.
 - **Overlay**: actívalo desde el panel. Para moverlo, activa "Modo configuración" en Ajustes, arrástralo y vuelve a modo conducción (no táctil).
 - **Ajustes**: umbrales, sonido, vibración, voz, botones de prueba, pantalla encendida e instrucciones de batería.
-- **CSV**: en Historial, abre un viaje y usa "Compartir CSV" o "Guardar CSV". Columnas: `timestamp, coolant_temp_c, rpm, speed_kmh, engine_load_pct, voltage_v, thermal_trend_c_min, thermal_state, data_quality, atf_temp_c, idle_total_s, idle_streak_s` (vacío = sin dato).
+- **CSV**: en Historial, abre un viaje y usa "Compartir CSV" o "Guardar CSV". Columnas: `timestamp, coolant_temp_c, rpm, speed_kmh, engine_load_pct, voltage_v, thermal_trend_c_min, thermal_state, data_quality, atf_temp_c, idle_total_s, idle_streak_s, distance_km` (vacío = sin dato).
 
 ## Arquitectura
 

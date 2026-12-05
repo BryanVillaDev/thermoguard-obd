@@ -135,6 +135,14 @@ private fun SessionList(repo: HistoryRepository, onOpen: (Long) -> Unit) {
             }
             return@Column
         }
+        val withKm = shown.mapNotNull { it.distanceKm }
+        if (withKm.isNotEmpty()) {
+            Text(
+                "Total recorrido: ${km(withKm.sum())} en ${withKm.size} ${if (withKm.size == 1) "viaje" else "viajes"}",
+                color = Tg.Text, style = MaterialTheme.typography.titleMedium.merge(Tg.Tabular),
+            )
+            Spacer(Modifier.height(12.dp))
+        }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(shown, key = { it.id }) { s -> SessionCard(s) { onOpen(s.id) } }
             item { Spacer(Modifier.height(16.dp)) }
@@ -159,7 +167,8 @@ private fun SessionCard(s: SessionEntity, onClick: (() -> Unit)?) {
                 }
             }
             Text(
-                if (s.endedAt == null) "En curso" else "Duración " + duration(s.endedAt - s.startedAt),
+                (if (s.endedAt == null) "En curso" else "Duración " + duration(s.endedAt - s.startedAt)) +
+                    (s.distanceKm?.let { " · " + km(it) } ?: ""),
                 color = if (s.endedAt == null) Tg.Teal else Tg.TextSecondary,
                 style = MaterialTheme.typography.bodyMedium.merge(Tg.Tabular),
             )
@@ -190,6 +199,8 @@ private fun Stat(label: String, value: String, color: Color, modifier: Modifier)
         Text(value, color = color, style = NumberMedium.copy(fontSize = 19.sp))
     }
 }
+
+private fun km(v: Double) = String.format(esCO, if (v < 10) "%.1f km" else "%.0f km", v)
 
 private fun temp(c: Double?) = if (c == null) "--" else String.format(esCO, "%.1f °C", c)
 

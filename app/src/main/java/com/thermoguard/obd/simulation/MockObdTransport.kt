@@ -118,6 +118,7 @@ class MockObdTransport(private val vehicle: SimulatedVehicle) : ObdTransport {
             0x0D -> vehicle.speedKmh?.let { hex(it.roundToInt().coerceIn(0, 255)) }
             0x04 -> vehicle.engineLoadPct?.let { hex((it * 255 / 100).roundToInt().coerceIn(0, 255)) }
             0x42 -> vehicle.ecuVoltage?.let { word(it * 1000) }
+            0x31 -> word(vehicle.distanceSinceClearKm())
             else -> null
         } ?: return "NO DATA"
         return "41" + hex(pid) + data

@@ -40,7 +40,7 @@ class SimulatedVehicle(
 
     val supportedPids: Set<Int> =
         if (scenario == SimScenario.SECONDARY_UNSUPPORTED) setOf(0x04, 0x05, 0x0C, 0x0D, 0x20)
-        else setOf(0x04, 0x05, 0x0C, 0x0D, 0x0F, 0x20, 0x40, 0x42, 0x5C)
+        else setOf(0x04, 0x05, 0x0C, 0x0D, 0x0F, 0x20, 0x31, 0x40, 0x42, 0x5C)
 
     /** Codigos almacenados (modo 03). */
     val storedDtcs: List<String> = if (scenario == SimScenario.TRAFFIC_JAM_115) listOf("P0217") else emptyList()
@@ -88,6 +88,17 @@ class SimulatedVehicle(
 
     val oilC: Double?
         get() = if (0x5C in supportedPids) modelCoolant() + 5 else null
+
+    private var odoKm = 48_210.0
+    private var odoAtMs: Long? = null
+
+    /** Contador 0131 (km desde el borrado de codigos): avanza con la velocidad simulada en tiempo real. */
+    fun distanceSinceClearKm(): Double {
+        val now = realElapsedMs()
+        odoAtMs?.let { odoKm += (speedKmh ?: 0.0) * (now - it) / 3_600_000.0 }
+        odoAtMs = now
+        return odoKm
+    }
 
     /** ATF por el DID 1E1C del TCM: sigue al refrigerante unos grados por debajo. Sin DID en SECONDARY_UNSUPPORTED. */
     val atfC: Double?

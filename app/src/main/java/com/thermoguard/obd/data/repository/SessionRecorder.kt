@@ -56,7 +56,7 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
     }
 
     /** Cierra la sesion con el resumen del motor termico. Vacia la cola antes de resumir. */
-    suspend fun finish(sessionId: Long, endedAt: Long, thermal: ThermalStatus) {
+    suspend fun finish(sessionId: Long, endedAt: Long, thermal: ThermalStatus, distanceKm: Double) {
         ops.close()
         job.join()
         val s = dao.get(sessionId) ?: return
@@ -70,6 +70,7 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
                 secondsAbove105 = thermal.secondsAboveWarning,
                 secondsIdleEngineOn = thermal.secondsIdleEngineOn,
                 disconnectCount = dao.countEvents(sessionId, "DISCONNECT"),
+                distanceKm = distanceKm,
             )
         )
     }
