@@ -38,7 +38,9 @@ class BluetoothObdTransport(
         val adapter = adapter() ?: throw IOException("Bluetooth no disponible")
         if (!adapter.isEnabled) throw IOException("Bluetooth apagado")
         val device = adapter.getRemoteDevice(address)
-        adapter.cancelDiscovery()
+        // En Android 12+ cancelDiscovery exige BLUETOOTH_SCAN, que la app no pide (no descubre): sin ese
+        // permiso lanzaba SecurityException y ningun intento llegaba a abrir el socket.
+        runCatching { adapter.cancelDiscovery() }
         // Un socket fallido se cierra: si queda abierto, algunos stacks rechazan el siguiente connect().
         fun connect(sock: BluetoothSocket) = try { sock.connect(); sock } catch (e: IOException) { runCatching { sock.close() }; throw e }
         val s = try {

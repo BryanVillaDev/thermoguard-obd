@@ -217,6 +217,7 @@ class MonitoringService : Service() {
         while (coroutineContext.isActive) {
             val transport = factory()
             var opened = false
+            var failure: String? = null
             try {
                 setPhase(ConnectionPhase.CONNECTING, if (attempt > 0) "Intento ${attempt + 1}" else "")
                 transport.open()
@@ -243,9 +244,11 @@ class MonitoringService : Service() {
                 setPhase(ConnectionPhase.ECU_ONLINE, "")
                 pollLoop(c, supported, atfHeader)
             } catch (e: IOException) {
-                // Desconexion fisica o fallo de socket: se reintenta.
+                // Desconexion fisica o fallo de socket: se reintenta, mostrando el motivo real.
+                failure = e.message
             } catch (e: SecurityException) {
-                setPhase(ConnectionPhase.ERROR, "Falta el permiso de Bluetooth")
+                // Se reintenta igual: el permiso puede concederse sin reiniciar el monitoreo.
+                failure = "Permiso de Bluetooth denegado (${e.message})"
             } finally {
                 client = null
                 transport.close()
@@ -259,7 +262,7 @@ class MonitoringService : Service() {
             val wait = ReconnectBackoff.delayFor(attempt)
             MonitorRepository.update {
                 it.copy(phase = ConnectionPhase.RECONNECTING, reconnectAttempt = attempt, nextRetryAt = now + wait,
-                    phaseDetail = "Reintento en ${wait / 1000} s")
+                    phaseDetail = "Reintento en ${wait / 1000} s" + (failure?.let { " · $it" } ?: ""))
             }
             delay(wait)
         }
