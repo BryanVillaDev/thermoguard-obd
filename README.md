@@ -95,6 +95,15 @@ Configuración (una sola vez): en la tarjeta "Inicio automático" activa la opci
 
 Límites: no funciona tras "Forzar detención" hasta volver a abrir la app; requiere los ajustes de batería de Samsung de la sección anterior; si Android bloquea abrir el panel, la monitorización arranca igual y queda en la notificación.
 
+## Parada automática
+
+En sesiones reales, la monitorización se detiene sola, cierra el viaje en Historial y deja una notificación "Monitoreo detenido" con el motivo:
+
+- **Bluetooth del teléfono apagado:** se detiene en cuanto el reintento lo detecta (1 a 2 s). No sigue reintentando.
+- **Vehículo apagado:** 5 minutos sin motor en marcha. El puerto OBD tiene corriente aunque el carro esté apagado, así que el adaptador puede seguir enlazado. Por eso la señal es el motor: RPM ≥ 300, o refrigerante si la ECU no da RPM. Cuentan igual el contacto en ON sin arrancar, la ECU que no contesta y el adaptador desconectado. Un semáforo o un trancón no la disparan, porque en ralentí el motor sigue en marcha.
+
+Un corte de Bluetooth de más de 5 minutos con el carro andando también cierra el viaje. Con el inicio automático configurado, el siguiente encendido abre uno nuevo. El simulador nunca se detiene solo.
+
 ## Uso
 
 - **Panel**: medidor semicircular, temperatura actual, estado, máxima de la sesión, tendencia, RPM, velocidad, voltaje, carga, ATF, ralentí, km del viaje, gráfica de 5 minutos, edad del dato y botón del overlay.

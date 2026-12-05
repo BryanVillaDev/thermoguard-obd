@@ -21,6 +21,7 @@ import kotlin.math.roundToInt
 object Notifications {
     const val ONGOING_ID = 1
     const val ALERT_ID = 2
+    const val AUTO_STOP_ID = 4
 
     const val CH_MONITORING = "monitoring"
     const val CH_WARNING = "warning"
@@ -89,6 +90,18 @@ object Notifications {
             .addAction(0, "Detener", stop)
             .build()
     }
+
+    /** Aviso silencioso de que el monitoreo se detuvo solo; el viaje queda guardado en Historial. */
+    fun autoStopped(context: Context, reason: String): Notification =
+        NotificationCompat.Builder(context, CH_MONITORING)
+            .setSmallIcon(R.drawable.ic_stat_thermo)
+            .setContentTitle("Monitoreo detenido")
+            .setContentText(reason)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$reason. El viaje quedó guardado en Historial."))
+            .setColor(COLOR_GREY)
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent(context))
+            .build()
 
     fun contentKey(state: MonitorState): String {
         val t = state.thermal

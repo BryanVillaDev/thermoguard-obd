@@ -18,6 +18,7 @@ import com.thermoguard.obd.core.alerts.AlertMessages
 import com.thermoguard.obd.core.alerts.AlertPolicy
 import com.thermoguard.obd.core.alerts.AlertReason
 import com.thermoguard.obd.core.bluetooth.BluetoothObdTransport
+import com.thermoguard.obd.core.bluetooth.BluetoothOffException
 import com.thermoguard.obd.core.obd.DtcDecoder
 import com.thermoguard.obd.core.obd.Elm327Client
 import com.thermoguard.obd.core.obd.Elm327Parser
@@ -31,6 +32,7 @@ import com.thermoguard.obd.core.telemetry.Availability
 import com.thermoguard.obd.core.telemetry.DataQuality
 import com.thermoguard.obd.core.telemetry.PollingScheduler
 import com.thermoguard.obd.core.telemetry.TripDistance
+import com.thermoguard.obd.core.telemetry.VehicleOffDetector
 import com.thermoguard.obd.core.telemetry.Sample
 import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
 import com.thermoguard.obd.core.thermal.FanCycleDetector
@@ -87,6 +89,8 @@ class MonitoringService : Service() {
     private val policy = AlertPolicy()
     private var fan = FanCycleDetector()
     private var trip = TripDistance()
+    /** Solo en sesiones reales: el simulador no se apaga solo. */
+    private var offDetector: VehicleOffDetector? = null
     private var recorder: SessionRecorder? = null
     private var monitorJob: Job? = null
     private var tickerJob: Job? = null
@@ -176,6 +180,7 @@ class MonitoringService : Service() {
 
             val now = System.currentTimeMillis()
             val simulated = source is Source.Sim
+            offDetector = if (simulated) null else VehicleOffDetector(now)
             val rec = SessionRecorder(ThermoGuardDatabase.get(this@MonitoringService).sessions(), CoroutineScope(SupervisorJob() + Dispatchers.IO))
             recorder = rec
             val sessionId = rec.start(
@@ -243,6 +248,10 @@ class MonitoringService : Service() {
                 MonitorRepository.update { it.copy(supportedPids = supported, atfHeader = atfHeader) }
                 setPhase(ConnectionPhase.ECU_ONLINE, "")
                 pollLoop(c, supported, atfHeader)
+            } catch (e: BluetoothOffException) {
+                // Con el Bluetooth del telefono apagado no hay nada que reintentar: se cierra el viaje.
+                scope.launch { stopMonitoring(reason = "Bluetooth del teléfono apagado") }
+                return
             } catch (e: IOException) {
                 // Desconexion fisica o fallo de socket: se reintenta, mostrando el motivo real.
                 failure = e.message
@@ -307,10 +316,13 @@ class MonitoringService : Service() {
             }
             snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
             when (m) {
-                Metric.COOLANT -> { engine.onCoolant(v, ts); onFanSample(v, ts, snapshot) }
+                Metric.COOLANT -> {
+                    engine.onCoolant(v, ts); onFanSample(v, ts, snapshot)
+                    if (v != null && Metric.RPM.pid !in supported) offDetector?.onEngineData(ts)
+                }
                 Metric.SPEED, Metric.RPM -> {
                     engine.onVehicleContext(snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts), ts)
-                    if (m == Metric.SPEED) trip.onSpeed(v, ts)
+                    if (m == Metric.SPEED) trip.onSpeed(v, ts) else offDetector?.onRpm(v, ts)
                 }
                 Metric.DISTANCE_SINCE_CLEAR -> trip.onDistanceSinceClear(v, ts)
                 else -> {}
@@ -369,6 +381,11 @@ class MonitoringService : Service() {
             engine.tick(now)
             publish(now)
             if (now - lastSampleAt >= 2000) { lastSampleAt = now; recordSample(now) }
+            if (offDetector?.isOff(now) == true) {
+                val min = VehicleOffDetector.TIMEOUT_MS / 60_000
+                scope.launch { stopMonitoring(reason = "Vehículo apagado: $min min sin motor en marcha") }
+                return
+            }
             delay(1000)
         }
     }
@@ -483,11 +500,17 @@ class MonitoringService : Service() {
         }
     }
 
-    private suspend fun stopMonitoring(stopService: Boolean = true) {
+    /** [reason] != null: parada automatica, se registra en la sesion y se avisa con una notificacion. */
+    private suspend fun stopMonitoring(stopService: Boolean = true, reason: String? = null) {
         monitorJob?.cancelAndJoin()
         tickerJob?.cancelAndJoin()
         monitorJob = null
         tickerJob = null
+        offDetector = null
+        if (reason != null) {
+            event("AUTO_STOP", reason)
+            getSystemService(NotificationManager::class.java).notify(Notifications.AUTO_STOP_ID, Notifications.autoStopped(this, reason))
+        }
         val s = MonitorRepository.state.value
         val rec = recorder
         recorder = null
@@ -497,7 +520,7 @@ class MonitoringService : Service() {
         notifier.stopAll()
         overlay.hide()
         releaseWakeLock()
-        MonitorRepository.update { MonitorState(dtc = it.dtc, appVisible = it.appVisible) }
+        MonitorRepository.update { MonitorState(dtc = it.dtc, appVisible = it.appVisible, autoStopReason = reason) }
         if (stopService) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()

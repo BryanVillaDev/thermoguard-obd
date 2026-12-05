@@ -19,6 +19,9 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 
+/** El Bluetooth del telefono esta apagado: reintentar no sirve, el monitoreo se detiene. */
+class BluetoothOffException : IOException("Bluetooth apagado")
+
 /** Bluetooth Classic SPP (RFCOMM) hacia un ELM327 ya emparejado. */
 @SuppressLint("MissingPermission") // El servicio solo arranca en modo real con BLUETOOTH_CONNECT concedido.
 class BluetoothObdTransport(
@@ -36,7 +39,7 @@ class BluetoothObdTransport(
 
     override suspend fun open() = withContext(Dispatchers.IO) {
         val adapter = adapter() ?: throw IOException("Bluetooth no disponible")
-        if (!adapter.isEnabled) throw IOException("Bluetooth apagado")
+        if (!adapter.isEnabled) throw BluetoothOffException()
         val device = adapter.getRemoteDevice(address)
         // En Android 12+ cancelDiscovery exige BLUETOOTH_SCAN, que la app no pide (no descubre): sin ese
         // permiso lanzaba SecurityException y ningun intento llegaba a abrir el socket.

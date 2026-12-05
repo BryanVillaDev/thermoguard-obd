@@ -203,6 +203,7 @@ private fun StatusCard(state: MonitorState, onStop: () -> Unit) {
                 Text("Desconectar y detener", color = TgText)
             }
         } else {
+            state.autoStopReason?.let { SecondaryText("Se detuvo solo: $it. El viaje quedó en Historial.") }
             SecondaryText("Sin monitorización. Elige el adaptador o un escenario del simulador.")
         }
     }
