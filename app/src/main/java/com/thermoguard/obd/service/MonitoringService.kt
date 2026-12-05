@@ -18,6 +18,10 @@ import com.thermoguard.obd.core.alerts.AlertMessages
 import com.thermoguard.obd.core.alerts.AlertPolicy
 import com.thermoguard.obd.core.alerts.AlertReason
 import com.thermoguard.obd.core.bluetooth.BluetoothObdTransport
+import com.thermoguard.obd.core.electrical.ElectricalMonitoringEngine
+import com.thermoguard.obd.core.electrical.ElectricalSeverity
+import com.thermoguard.obd.core.electrical.VehicleSnapshot
+import com.thermoguard.obd.core.electrical.VoltageSource
 import com.thermoguard.obd.core.bluetooth.BluetoothOffException
 import com.thermoguard.obd.core.obd.DtcDecoder
 import com.thermoguard.obd.core.obd.Elm327Client
@@ -31,8 +35,6 @@ import com.thermoguard.obd.core.obd.ReconnectBackoff
 import com.thermoguard.obd.core.telemetry.Availability
 import com.thermoguard.obd.core.telemetry.DataQuality
 import com.thermoguard.obd.core.telemetry.PollingScheduler
-import com.thermoguard.obd.core.telemetry.ReadingClassifier
-import com.thermoguard.obd.core.telemetry.ReadingFlag
 import com.thermoguard.obd.core.telemetry.TripDistance
 import com.thermoguard.obd.core.telemetry.VehicleOffDetector
 import com.thermoguard.obd.core.telemetry.Sample
@@ -59,6 +61,8 @@ import com.thermoguard.obd.data.repository.DtcReport
 import com.thermoguard.obd.data.repository.MonitorRepository
 import com.thermoguard.obd.data.repository.MonitorState
 import com.thermoguard.obd.data.repository.SessionRecorder
+import com.thermoguard.obd.data.repository.toEntity
+import com.thermoguard.obd.data.repository.withElectrical
 import com.thermoguard.obd.overlay.FloatingTemperatureOverlay
 import com.thermoguard.obd.simulation.MockObdTransport
 import com.thermoguard.obd.simulation.SimScenario
@@ -109,8 +113,8 @@ class MonitoringService : Service() {
     private var trip = TripDistance()
     /** Solo en sesiones reales: el simulador no se apaga solo. */
     private var offDetector: VehicleOffDetector? = null
-    /** Uno por fuente (0142 y ATRV): son sensores distintos. */
-    private val voltageClassifiers = mutableMapOf<Metric, ReadingClassifier>()
+    /** 0142 y ATRV por separado, su comparacion y los eventos electricos de la sesion. */
+    private var electrical = ElectricalMonitoringEngine()
     private var recorder: SessionRecorder? = null
     private var monitorJob: Job? = null
     private var tickerJob: Job? = null
@@ -191,7 +195,7 @@ class MonitoringService : Service() {
             engine.config = settings.thermal
             engine.reset()
             trip = TripDistance()
-            voltageClassifiers.clear()
+            electrical = ElectricalMonitoringEngine()
             policy.reset()
             intel = ThermalIntelligence(ThermalIntelConfig(idleAnomalyFromC = settings.thermal.idleAnomalyTempC), settings.thermal)
             anomalyStartedAt = null
@@ -339,6 +343,8 @@ class MonitoringService : Service() {
             scheduler.markPolled(m, now)
             val r = if (m == Metric.ATF_TEMP && atfHeader != null) c.readDid(atfHeader, m.command)
             else c.command(m.command, if (m == Metric.COOLANT) 1500 else 2000)
+            // Respuesta original de este comando (el sondeo es el unico que usa el cliente y va en serie).
+            val raw = c.lastRaw
             val ts = System.currentTimeMillis()
             val v = PidDecoder.decodeResponse(m, r)
             val quality = when {
@@ -351,9 +357,9 @@ class MonitoringService : Service() {
                 m == Metric.ATF_TEMP || m.pid in supported -> Availability.SUPPORTED
                 else -> Availability.UNSUPPORTED
             }
-            // Una mala lectura de voltaje no reemplaza a la ultima buena: queda solo en el evento y el flag.
-            val accepted = v == null || m !in VOLTAGE_METRICS || classifyVoltage(m, v, ts, supported)
-            if (accepted) snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
+            // Ningun voltaje se descarta: el valor alto queda en el panel, el CSV y el evento, con su fuente.
+            if (m in VOLTAGE_METRICS) onVoltage(m, r, raw, v, ts, snapshot)
+            snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
             when (m) {
                 Metric.COOLANT -> {
                     engine.onCoolant(v, ts)
@@ -385,20 +391,31 @@ class MonitoringService : Service() {
         }
     }
 
-    /** Clasifica una lectura de voltaje, registra sus eventos y publica el flag. false = descartada. */
-    private fun classifyVoltage(m: Metric, v: Double, ts: Long, supported: Set<Int>): Boolean {
-        val r = voltageClassifiers.getOrPut(m) { ReadingClassifier.voltage() }.onReading(v, ts)
-        val source = if (m == Metric.ECU_VOLTAGE) "ECU 0142" else "adaptador ATRV"
-        val value = String.format(java.util.Locale("es", "CO"), "%.2f V (%s)", v, source)
-        if (!r.accepted) event("VOLTAGE_GLITCH", "Lectura de voltaje descartada por aislada: $value")
-        when (r.escalatedTo) {
-            ReadingFlag.INTERMITTENT -> event("VOLTAGE_INTERMITTENT", "Malas lecturas de voltaje repetidas en 10 min (posible adaptador o modulo que contesta raro). Ultima: $value")
-            ReadingFlag.SUSTAINED -> event("VOLTAGE_SUSTAINED", "Voltaje fuera de rango sostenido: $value")
-            else -> {}
+    /**
+     * Cada consulta de voltaje (exitosa o no) entra una vez al motor electrico. Sus eventos van tal cual a Room,
+     * a la alerta del panel y a la notificacion, y su id a las filas del CSV.
+     */
+    private fun onVoltage(m: Metric, r: ElmResponse, raw: String, v: Double?, ts: Long, t: TelemetrySnapshot) {
+        val source = if (m == Metric.ECU_VOLTAGE) VoltageSource.ECU else VoltageSource.ATRV
+        val status = engine.status
+        val vehicle = VehicleSnapshot(t.fresh(Metric.RPM, ts), t.fresh(Metric.SPEED, ts), status.currentC.takeIf { !status.isStale }, lastContext)
+        val error = when {
+            v != null -> null
+            r is ElmResponse.Error -> describe(r.error)
+            else -> "respuesta inválida"
         }
-        // Con 0142 disponible, el flag que cuenta es el de la ECU (el mismo voltaje que se registra).
-        if (m == Metric.ECU_VOLTAGE || Metric.ECU_VOLTAGE.pid !in supported) MonitorRepository.update { it.copy(voltageFlag = r.flag) }
-        return r.accepted
+        val u = electrical.onReading(source, raw, v, ts, vehicle, error)
+        val state = MonitorRepository.state.value
+        for (e in u.events) {
+            state.sessionId?.let { recorder?.electricalEvent(e.toEntity(it)) }
+            if (e.severity >= ElectricalSeverity.ADVISORY) {
+                runCatching {
+                    getSystemService(NotificationManager::class.java)
+                        .notify(Notifications.ELECTRICAL_ID, Notifications.electrical(this, e, state.simulated))
+                }
+            }
+        }
+        MonitorRepository.update { it.copy(electrical = electrical.row(ts), electricalAlert = electrical.alert) }
     }
 
     /** Contexto, recuperaciones, ventilador inferido, ralenti, prediccion y aprendizaje con cada lectura de refrigerante. */
@@ -533,6 +550,7 @@ class MonitoringService : Service() {
             } else s.chart
             s.copy(
                 thermal = status, alert = decision, chart = chart, now = now, tripKm = trip.km,
+                electrical = electrical.row(now), electricalAlert = electrical.alert,
                 // Sin dato fresco no hay prediccion que mostrar.
                 insight = if (status.isStale) insight.copy(prediction = null) else insight,
             )
@@ -559,13 +577,12 @@ class MonitoringService : Service() {
                 rpm = t.fresh(Metric.RPM, now),
                 speedKmh = t.fresh(Metric.SPEED, now),
                 engineLoadPct = t.fresh(Metric.ENGINE_LOAD, now),
-                voltageV = t.fresh(Metric.ECU_VOLTAGE, now, 15_000) ?: t.fresh(Metric.ADAPTER_VOLTAGE, now, 15_000),
+                voltageV = null, // lo pone withElectrical, siempre con su fuente
                 trendCPerMin = status.trendCPerMin,
                 atfC = t.fresh(Metric.ATF_TEMP, now, 15_000),
                 idleTotalSec = status.secondsIdleEngineOn,
                 idleStreakSec = status.idleStreakSec,
                 distanceKm = trip.km,
-                voltageFlag = s.voltageFlag?.name,
                 drivingContext = s.insight.context.name.takeIf { !status.isStale },
                 engineRunning = t.fresh(Metric.RPM, now)?.let { it >= 300 },
                 trend30 = s.insight.trend30.takeIf { !status.isStale },
@@ -578,7 +595,7 @@ class MonitoringService : Service() {
                     status.isStale -> "STALE"
                     else -> "GOOD"
                 },
-            )
+            ).withElectrical(electrical.row(now))
         )
     }
 

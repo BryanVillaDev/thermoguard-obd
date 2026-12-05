@@ -1,5 +1,6 @@
 package com.thermoguard.obd.core.obd
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,6 +99,28 @@ class Elm327ClientTest {
             fail("esperaba IOException")
         } catch (_: IOException) {
         }
+    }
+
+    /** La cola es el Mutex: dos consultas lanzadas a la vez salen y se contestan en orden, sin mezclarse. */
+    @Test fun concurrentCommandsAreSerialized() = runTest {
+        val t = FakeTransport().apply {
+            reply("ATRV", "12.6V\r", "\r>", delayMs = 300)
+            reply("0142", "41 42 37 08\r", "\r>")
+        }
+        val c = client(t)
+        val a = async { c.command("ATRV") }
+        val b = async { c.command("0142") }
+        assertEquals(listOf("12.6V"), (a.await() as ElmResponse.Ok).lines)
+        assertEquals(listOf("41 42 37 08"), (b.await() as ElmResponse.Ok).lines)
+        assertEquals(listOf("ATRV", "0142"), t.written)
+    }
+
+    @Test fun noCalibrationOrHeaderFormatChanges() {
+        assertTrue(Elm327Client.isReadOnly("ATRV"))
+        assertTrue(Elm327Client.isReadOnly("0142"))
+        assertFalse(Elm327Client.isReadOnly("ATCV1260")) // calibrar el voltaje del adaptador
+        assertFalse(Elm327Client.isReadOnly("ATCV0000"))
+        assertFalse(Elm327Client.isReadOnly("ATH1")) // cambiaria el formato de todas las respuestas
     }
 
     @Test fun clearCodesIsRejected() = runTest {

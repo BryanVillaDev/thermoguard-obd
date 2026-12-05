@@ -131,6 +131,7 @@ fun DiagnosticsScreen() {
                         Text(p.status.label, color = color, style = MaterialTheme.typography.bodyMedium)
                     }
                     Text(p.note, color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    p.sources.forEach { Text(it, color = Tg.TextSecondary, style = MaterialTheme.typography.labelSmall) }
                 }
             }
         }

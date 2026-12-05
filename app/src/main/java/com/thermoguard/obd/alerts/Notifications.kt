@@ -12,6 +12,8 @@ import com.thermoguard.obd.core.alerts.AlertDecision
 import com.thermoguard.obd.core.alerts.AlertLevel
 import com.thermoguard.obd.core.alerts.AlertMessages
 import com.thermoguard.obd.core.alerts.AlertReason
+import com.thermoguard.obd.core.electrical.ElectricalEvent
+import com.thermoguard.obd.core.electrical.ElectricalSeverity
 import com.thermoguard.obd.core.thermal.ThermalState
 import com.thermoguard.obd.data.repository.MonitorState
 import com.thermoguard.obd.service.MonitoringService
@@ -22,6 +24,7 @@ object Notifications {
     const val ONGOING_ID = 1
     const val ALERT_ID = 2
     const val AUTO_STOP_ID = 4
+    const val ELECTRICAL_ID = 5
 
     const val CH_MONITORING = "monitoring"
     const val CH_WARNING = "warning"
@@ -147,6 +150,28 @@ object Notifications {
             b.addAction(0, "Reconocer alarma", ack)
         }
         return b.build()
+    }
+
+    /**
+     * Alerta electrica: muestra el mismo evento inmutable que queda en el historial (con su numero).
+     * Los avisos preventivos solo actualizan la notificacion; advertencia y critica vuelven a avisar.
+     */
+    fun electrical(context: Context, e: ElectricalEvent, simulated: Boolean): Notification {
+        val critical = e.severity == ElectricalSeverity.CRITICAL
+        val title = (if (simulated) SIM_PREFIX else "") + e.type.label + " · evento eléctrico #${e.id}"
+        val text = "${e.category.label}. ${e.message}"
+        return NotificationCompat.Builder(context, if (critical) CH_CRITICAL else CH_WARNING)
+            .setSmallIcon(R.drawable.ic_stat_thermo)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setColor(if (critical) COLOR_RED else if (e.severity == ElectricalSeverity.WARNING) COLOR_ORANGE else COLOR_YELLOW)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(openAppIntent(context))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(e.severity < ElectricalSeverity.WARNING)
+            .build()
     }
 
     fun stateLabel(s: ThermalState): String = when (s) {

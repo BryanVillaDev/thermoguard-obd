@@ -1,6 +1,7 @@
 package com.thermoguard.obd.data.repository
 
 import com.thermoguard.obd.core.thermal.ThermalStatus
+import com.thermoguard.obd.data.database.ElectricalEventEntity
 import com.thermoguard.obd.data.database.EventEntity
 import com.thermoguard.obd.data.database.SampleEntity
 import com.thermoguard.obd.data.database.SessionDao
@@ -23,6 +24,7 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
         /** [tagFan]: marcar las muestras del intervalo con el tipo de recuperacion (null = no marcar). */
         data class ThermalOp(val e: ThermalEventEntity, val tag: Boolean, val fan: Boolean) : Op
         data class ObservationsOp(val o: List<ThermalObservationEntity>) : Op
+        data class ElectricalOp(val e: ElectricalEventEntity) : Op
     }
 
     private val ops = Channel<Op>(capacity = 512)
@@ -43,6 +45,7 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
                             if (op.tag) dao.tagRecovery(op.e.sessionId, op.e.startedAt, op.e.endedAt, op.e.type, op.fan, op.e.fanEvidence)
                         }
                         is Op.ObservationsOp -> dao.insertObservations(op.o)
+                        is Op.ElectricalOp -> { flushSamples(); dao.insertElectricalEvent(op.e) }
                     }
                 } catch (_: Exception) {
                     // Un fallo de disco no debe tumbar la monitorizacion.
@@ -69,6 +72,8 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
     fun thermalEvent(e: ThermalEventEntity, tagSamples: Boolean, fanInferred: Boolean) {
         ops.trySend(Op.ThermalOp(e, tagSamples, fanInferred))
     }
+
+    fun electricalEvent(e: ElectricalEventEntity) { ops.trySend(Op.ElectricalOp(e)) }
 
     fun observations(o: List<ThermalObservationEntity>) { if (o.isNotEmpty()) ops.trySend(Op.ObservationsOp(o)) }
 
