@@ -31,7 +31,7 @@ El panel muestra la detención actual con motor encendido (velocidad ≤ 5 km/h 
 
 ## Km recorridos
 
-Sin GPS ni permisos de ubicación. Cada viaje suma la velocidad del PID `010D` en el tiempo (décimas de km). Si la ECU entrega el contador `0131` (km desde el último borrado de códigos, en km enteros), se lee al inicio y cada 30 s y acota el total: lo que se recorrió durante un corte de Bluetooth no se pierde y el error del velocímetro no pasa de 1 km. El odómetro total (`01A6`) solo existe en carros de 2019 en adelante. El panel y el indicador flotante (opción "Km del viaje") muestran los km del viaje en curso; el Historial, los de cada viaje y el total; el CSV trae `distance_km` acumulado en cada fila.
+Sin GPS ni permisos de ubicación. Cada viaje suma la velocidad del PID `010D` en el tiempo (décimas de km). Si la ECU entrega el contador `0131` (km desde el último borrado de códigos, en km enteros), se lee al inicio y cada 30 s y solo sirve de piso: recupera lo recorrido durante un corte de Bluetooth. Con el motor en marcha varios módulos contestan ese contador con valores distintos; se toma siempre el mayor y se descartan los saltos imposibles (más de 250 km/h) y las bajadas. El odómetro total (`01A6`) solo existe en carros de 2019 en adelante. El panel y el indicador flotante (opción "Km del viaje") muestran los km del viaje en curso; el Historial, los de cada viaje y el total; el CSV trae `distance_km` acumulado en cada fila.
 
 ## Lo que OBD-II genérico no puede decir
 

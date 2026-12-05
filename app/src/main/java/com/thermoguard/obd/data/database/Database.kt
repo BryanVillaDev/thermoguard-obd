@@ -91,7 +91,7 @@ interface SessionDao {
     @Query("SELECT COUNT(*) FROM events WHERE sessionId = :id AND type = :type") suspend fun countEvents(id: Long, type: String): Int
 }
 
-@Database(entities = [SessionEntity::class, SampleEntity::class, EventEntity::class], version = 3, exportSchema = true)
+@Database(entities = [SessionEntity::class, SampleEntity::class, EventEntity::class], version = 4, exportSchema = true)
 abstract class ThermoGuardDatabase : RoomDatabase() {
     abstract fun sessions(): SessionDao
 
@@ -100,7 +100,7 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
 
         fun get(context: Context): ThermoGuardDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ThermoGuardDatabase::class.java, "thermoguard.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(closeOrphans)
                 .build().also { instance = it }
         }
@@ -117,6 +117,46 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE sessions ADD COLUMN distanceKm REAL")
                 db.execSQL("ALTER TABLE samples ADD COLUMN distanceKm REAL")
+            }
+        }
+
+        /**
+         * v3 sumaba la diferencia entre los contadores 0131 de dos modulos (motor y caja) cuando se
+         * alternaban sus respuestas. Sin cambio de esquema: se recalculan los km de cada viaje con la
+         * velocidad guardada y se corrigen los que quedaron por encima de ese valor.
+         */
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                val sessions = mutableListOf<Pair<Long, Double>>()
+                db.query("SELECT id, distanceKm FROM sessions WHERE distanceKm IS NOT NULL").use { c ->
+                    while (c.moveToNext()) sessions += c.getLong(0) to c.getDouble(1)
+                }
+                for ((id, stored) in sessions) {
+                    val ids = mutableListOf<Long>()
+                    val points = mutableListOf<Pair<Long, Double?>>()
+                    db.query("SELECT id, timestamp, speedKmh FROM samples WHERE sessionId = ? ORDER BY timestamp", arrayOf<Any>(id)).use { c ->
+                        while (c.moveToNext()) {
+                            ids += c.getLong(0)
+                            points += c.getLong(1) to (if (c.isNull(2)) null else c.getDouble(2))
+                        }
+                    }
+                    val cumulative = integrateSpeed(points)
+                    val total = cumulative.lastOrNull() ?: 0.0
+                    if (stored <= total + 1) continue
+                    db.execSQL("UPDATE sessions SET distanceKm = ? WHERE id = ?", arrayOf<Any>(total, id))
+                    ids.forEachIndexed { i, sid -> db.execSQL("UPDATE samples SET distanceKm = ? WHERE id = ?", arrayOf<Any>(cumulative[i], sid)) }
+                }
+            }
+        }
+
+        /** Km acumulados por muestra (trapecios); un hueco de mas de 6 s o una velocidad nula no suman. */
+        fun integrateSpeed(points: List<Pair<Long, Double?>>): List<Double> {
+            var km = 0.0
+            return points.mapIndexed { i, (t, v) ->
+                val prev = points.getOrNull(i - 1)
+                val pv = prev?.second
+                if (prev != null && v != null && pv != null && t - prev.first in 1..6_000L) km += (pv + v) / 2 * (t - prev.first) / 3_600_000.0
+                km
             }
         }
 

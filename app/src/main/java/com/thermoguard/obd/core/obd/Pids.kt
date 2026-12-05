@@ -65,6 +65,11 @@ object PidDecoder {
     fun decodeResponse(metric: Metric, response: ElmResponse): Double? {
         if (response !is ElmResponse.Ok) return null
         if (metric == Metric.ADAPTER_VOLTAGE) return parseAtrv(response.lines)
+        // Con el motor en marcha varios modulos contestan 0131, cada uno con su propio contador y en orden
+        // variable: se toma siempre el mayor para no saltar de una serie a otra.
+        if (metric == Metric.DISTANCE_SINCE_CLEAR) {
+            return Elm327Parser.allPayloads(response.lines, 0x01, metric.pid).mapNotNull { decode(metric, it) }.maxOrNull()
+        }
         val payload = (if (metric == Metric.ATF_TEMP) Elm327Parser.payloadAfter(response.lines, intArrayOf(0x62, 0x1E, 0x1C))
         else Elm327Parser.payload(response.lines, 0x01, metric.pid)) ?: return null
         return decode(metric, payload)

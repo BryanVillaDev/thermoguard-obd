@@ -312,7 +312,7 @@ class MonitoringService : Service() {
                     engine.onVehicleContext(snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts), ts)
                     if (m == Metric.SPEED) trip.onSpeed(v, ts)
                 }
-                Metric.DISTANCE_SINCE_CLEAR -> trip.onDistanceSinceClear(v)
+                Metric.DISTANCE_SINCE_CLEAR -> trip.onDistanceSinceClear(v, ts)
                 else -> {}
             }
 
