@@ -1,7 +1,10 @@
 package com.thermoguard.obd.core.obd
 
+import com.thermoguard.obd.core.obd.lab.MazdaLabCatalog
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.IOException
 
 /**
@@ -34,6 +37,9 @@ class Elm327Client(
     /** Quedo una cabecera fisica puesta (fallo al restaurar): se restaura antes del proximo comando. */
     private var headerDirty = false
 
+    /** Quedaron las cabeceras CAN visibles (ATH1): se apagan antes del proximo comando. */
+    private var headersShown = false
+
     @Throws(IOException::class)
     suspend fun command(cmd: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ElmResponse = mutex.withLock {
         restoreHeaderIfNeeded()
@@ -56,6 +62,42 @@ class Elm327Client(
         r
     }
 
+    /**
+     * Consulta experimental del laboratorio: ATH1 (para ver que ID responde), cabecera fisica [requestHeader]
+     * si no es null (solo CAN de 11 bits) y los [commands]. Pase lo que pase (error, timeout, excepcion o
+     * cancelacion), el finally vuelve a ATH0 y a la cabecera funcional 7DF bajo el mismo lock, asi el sondeo
+     * normal nunca ve cabeceras. Si la restauracion falla, se reintenta antes del proximo comando.
+     * No toca ATCRA/ATAR: el parser filtra por la cabecera de respuesta esperada.
+     * Devuelve un intercambio por comando, con la respuesta original; si ATH1 o ATSH fallan, ese error.
+     */
+    @Throws(IOException::class)
+    suspend fun experimental(requestHeader: String?, commands: List<String>, timeoutMs: Long = DEFAULT_TIMEOUT_MS): List<RawExchange> = mutex.withLock {
+        if (requestHeader != null) check(is11BitCan) { "Cabeceras fisicas solo en CAN de 11 bits" }
+        commands.forEach { require(isReadOnly(it)) { "Comando no permitido (solo lectura): $it" } }
+        try {
+            restoreHeaderIfNeeded()
+            headersShown = true
+            val setup = mutableListOf(exchange("ATH1", timeoutMs))
+            if (requestHeader != null && setup.last().response is ElmResponse.Ok) {
+                headerDirty = true
+                setup += exchange("ATSH$requestHeader", timeoutMs)
+            }
+            val failed = setup.firstOrNull { it.response !is ElmResponse.Ok }
+            if (failed != null) {
+                val err = failed.response as? ElmResponse.Error ?: ElmResponse.Error(ElmError.GENERIC_ERROR, failed.raw)
+                return@withLock commands.map { RawExchange(it, err, "${failed.command}: ${failed.raw}", failed.at) }
+            }
+            commands.map { exchange(it, timeoutMs) }
+        } finally {
+            withContext(NonCancellable) { restoreHeaderIfNeeded() }
+        }
+    }
+
+    private suspend fun exchange(cmd: String, timeoutMs: Long): RawExchange {
+        val r = exec(cmd, timeoutMs)
+        return RawExchange(cmd, r, lastRaw, clock())
+    }
+
     /** Prueba el DID del ATF en el TCM (7E1) y luego en el PCM (7E0). Devuelve la cabecera que dio un valor valido. */
     @Throws(IOException::class)
     suspend fun probeAtf(): String? {
@@ -67,6 +109,7 @@ class Elm327Client(
     }
 
     private suspend fun restoreHeaderIfNeeded() {
+        if (headersShown && exec("ATH0", DEFAULT_TIMEOUT_MS) is ElmResponse.Ok) headersShown = false
         if (headerDirty && exec("ATSH7DF", DEFAULT_TIMEOUT_MS) is ElmResponse.Ok) headerDirty = false
     }
 
@@ -183,17 +226,24 @@ class Elm327Client(
         val ATF_HEADERS = listOf("7E1", "7E0")
 
         /**
-         * Lista blanca: configuracion AT de lectura, modos 01, 03 y 07, y un unico DID de modo 22 (lectura por
-         * identificador). Las cabeceras solo eligen a que modulo se pregunta. Nada de 04 (borrar), 2F ni 31.
+         * Lista cerrada: configuracion AT de lectura, modos 01, 03 y 07, tres PID de identificacion de modo 09
+         * (calibracion, CVN y nombre de ECU; no el VIN) y los DID de modo 22 del catalogo del laboratorio.
+         * Las cabeceras solo eligen a que modulo se pregunta (7DF funcional, 7E0 PCM, 7E1 TCM). ATH1 solo lo
+         * manda [experimental], que siempre restaura ATH0. Nada de 04, 10, 11, 14, 27, 2E, 2F, 31, 34-37, 3D
+         * ni ATCV, y ningun DID fuera del catalogo.
          */
         fun isReadOnly(cmd: String): Boolean {
             val c = cmd.trim().uppercase().replace(" ", "")
-            return c in setOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0", "ATRV", "ATDPN", "ATI",
-                "ATSH7DF", "ATSH7E0", "ATSH7E1", Metric.ATF_DID_COMMAND) ||
+            return c in setOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATH1", "ATSP0", "ATRV", "ATDP", "ATDPN", "ATI",
+                "ATSH7DF", "ATSH7E0", "ATSH7E1", Metric.ATF_DID_COMMAND, "0904", "0906", "090A") ||
+                c in MazdaLabCatalog.commands ||
                 (c.startsWith("01") && c.length == 4) || c == "03" || c == "07"
         }
     }
 }
+
+/** Un comando y su respuesta: interpretada y original (todo lo recibido hasta el prompt). */
+data class RawExchange(val command: String, val response: ElmResponse, val raw: String, val at: Long)
 
 data class InitResult(
     val ecuResponded: Boolean,

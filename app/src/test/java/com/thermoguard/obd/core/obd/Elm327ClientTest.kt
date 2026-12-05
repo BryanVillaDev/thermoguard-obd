@@ -120,7 +120,8 @@ class Elm327ClientTest {
         assertTrue(Elm327Client.isReadOnly("0142"))
         assertFalse(Elm327Client.isReadOnly("ATCV1260")) // calibrar el voltaje del adaptador
         assertFalse(Elm327Client.isReadOnly("ATCV0000"))
-        assertFalse(Elm327Client.isReadOnly("ATH1")) // cambiaria el formato de todas las respuestas
+        // ATH1 se permite solo porque experimental() lo restaura siempre a ATH0 (ver ExperimentalQueryTest).
+        assertFalse(Elm327Client.isReadOnly("ATH2"))
     }
 
     @Test fun clearCodesIsRejected() = runTest {

@@ -31,7 +31,13 @@ import com.thermoguard.obd.core.obd.ElmResponse
 import com.thermoguard.obd.core.obd.Metric
 import com.thermoguard.obd.core.obd.ObdTransport
 import com.thermoguard.obd.core.obd.PidDecoder
+import com.thermoguard.obd.core.obd.RawExchange
 import com.thermoguard.obd.core.obd.ReconnectBackoff
+import com.thermoguard.obd.core.obd.lab.IdContext
+import com.thermoguard.obd.core.obd.lab.LabSafety
+import com.thermoguard.obd.core.obd.lab.LabTask
+import com.thermoguard.obd.core.obd.lab.MazdaLabCatalog
+import com.thermoguard.obd.core.obd.lab.queryWithRetry
 import com.thermoguard.obd.core.telemetry.Availability
 import com.thermoguard.obd.core.telemetry.DataQuality
 import com.thermoguard.obd.core.telemetry.PollingScheduler
@@ -57,6 +63,7 @@ import com.thermoguard.obd.data.preferences.AppPreferences
 import com.thermoguard.obd.data.preferences.AppSettings
 import com.thermoguard.obd.data.repository.ChartPoint
 import com.thermoguard.obd.data.repository.ConnectionPhase
+import com.thermoguard.obd.data.repository.MazdaLabRepository
 import com.thermoguard.obd.data.repository.DtcReport
 import com.thermoguard.obd.data.repository.MonitorRepository
 import com.thermoguard.obd.data.repository.MonitorState
@@ -296,6 +303,7 @@ class MonitoringService : Service() {
                 failure = "Permiso de Bluetooth denegado (${e.message})"
             } finally {
                 client = null
+                MazdaLabRepository.update { it.suspend("pérdida de comunicación con el adaptador") }
                 transport.close()
             }
             if (!coroutineContext.isActive) break
@@ -387,7 +395,52 @@ class MonitoringService : Service() {
                 it.copy(telemetry = snap, phase = phase, phaseDetail = if (busDown) describe((r as ElmResponse.Error).error) else "",
                     reconnectAttempt = 0, nextRetryAt = null)
             }
-            if (m == Metric.COOLANT) publish(ts)
+            if (m == Metric.COOLANT) {
+                publish(ts)
+                labStep(c, snapshot)
+            }
+        }
+    }
+
+    /**
+     * Mazda PID Lab: como maximo una consulta experimental justo despues de leer el refrigerante (que conserva
+     * la maxima prioridad), y solo con el vehiculo detenido, la ECU respondiendo y sin advertencia termica.
+     * La pausa entre consultas la impone LabState.take (1 s al identificar o validar, 2 s en vivo).
+     */
+    private suspend fun labStep(c: Elm327Client, t: TelemetrySnapshot) {
+        if (!MazdaLabRepository.state.value.active) return
+        val block = {
+            LabSafety.blockReason(t.fresh(Metric.SPEED, System.currentTimeMillis()), MonitorRepository.state.value.ecuOnline, engine.status.state)
+        }
+        block()?.let { reason -> MazdaLabRepository.update { it.gate(reason) }; return }
+        val now = System.currentTimeMillis()
+        var task: LabTask? = null
+        MazdaLabRepository.update { s -> s.take(now).let { (next, tk) -> task = tk; next } }
+        val monitor = MonitorRepository.state.value
+        val base = MazdaLabRepository.baseSample(monitor, now)
+        val is29 = c.isCan && !c.is11BitCan
+        try {
+            when (val tk = task) {
+                null -> {}
+                is LabTask.Identify -> {
+                    val x = if (tk.step.withHeaders) c.experimental(null, listOf(tk.step.command)).single()
+                    else c.command(tk.step.command).let { RawExchange(tk.step.command, it, c.lastRaw, System.currentTimeMillis()) }
+                    val ctx = IdContext(c.is11BitCan, is29, monitor.supportedPids, monitor.atfHeader)
+                    MazdaLabRepository.update { it.onIdentify(tk.step, x, base, ctx) }
+                }
+                is LabTask.Query -> {
+                    val cand = MazdaLabCatalog.byKey.getValue(tk.key)
+                    val attempts = queryWithRetry(cand, is29, canRetry = { block() == null }) {
+                        c.experimental(cand.ecu.requestHeader, listOf(cand.command)).single()
+                    }
+                    MazdaLabRepository.update { it.onQuery(tk.key, attempts, base) }
+                }
+            }
+        } catch (e: IllegalArgumentException) {
+            // Lista blanca o cabecera rechazada: se detiene el laboratorio, nunca el monitoreo.
+            MazdaLabRepository.update { it.stop("Detenido: ${e.message}") }
+        } catch (e: IllegalStateException) {
+            MazdaLabRepository.update { it.stop("Detenido: ${e.message}") }
         }
     }
 
@@ -652,6 +705,7 @@ class MonitoringService : Service() {
 
     /** [reason] != null: parada automatica, se registra en la sesion y se avisa con una notificacion. */
     private suspend fun stopMonitoring(stopService: Boolean = true, reason: String? = null) {
+        MazdaLabRepository.update { it.suspend("monitoreo detenido") }
         monitorJob?.cancelAndJoin()
         tickerJob?.cancelAndJoin()
         monitorJob = null

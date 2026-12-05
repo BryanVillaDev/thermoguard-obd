@@ -55,6 +55,7 @@ object PidDecoder {
             Metric.ECU_VOLTAGE -> if (need(2)) (256.0 * d[0] + d[1]) / 1000.0 else null
             Metric.DISTANCE_SINCE_CLEAR -> if (need(2)) 256.0 * d[0] + d[1] else null
             Metric.ADAPTER_VOLTAGE -> null
+            // Igual a int16BE / 16 de OBDb Mazda-3 (MAZDA3_TRANS_T_V6 y MAZDA3_TOT_7E0, ver MazdaLabCatalog TCM_1E1C).
             // shortcut: formula comunitaria (SIGNED(A)*256+B)/16 sin confirmar en el BL; el CSV guarda 2 decimales
             // para recuperar el crudo (valor*16) y recalibrar con una lectura de referencia.
             Metric.ATF_TEMP -> if (need(2)) (((d[0].toByte().toInt()) * 256 + d[1]) / 16.0).takeIf { it in -40.0..160.0 } else null
