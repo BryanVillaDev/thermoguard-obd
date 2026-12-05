@@ -396,7 +396,7 @@ class MonitoringService : Service() {
                 (s.chart + ChartPoint(now, status.currentC, status.smoothedC ?: status.currentC, s.telemetry.fresh(Metric.SPEED, now)))
                     .dropWhile { now - it.t > CHART_WINDOW_MS }
             } else s.chart
-            s.copy(thermal = status, alert = decision, chart = chart, now = now, fan = fanStatus)
+            s.copy(thermal = status, alert = decision, chart = chart, now = now, fan = fanStatus, tripKm = trip.km)
         }
         val fresh = MonitorRepository.state.value
         overlay.update(fresh)

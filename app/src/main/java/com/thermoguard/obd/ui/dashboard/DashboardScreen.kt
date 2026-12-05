@@ -69,6 +69,7 @@ import com.thermoguard.obd.core.obd.Metric
 import com.thermoguard.obd.core.telemetry.Availability
 import com.thermoguard.obd.core.thermal.ThermalConfig
 import com.thermoguard.obd.core.thermal.ThermalStatus
+import com.thermoguard.obd.overlay.OverlayModel
 import com.thermoguard.obd.data.preferences.AppSettings
 import com.thermoguard.obd.data.repository.ChartPoint
 import com.thermoguard.obd.data.repository.ConnectionPhase
@@ -329,6 +330,7 @@ private fun MetricsGrid(state: MonitorState, columns: Int) {
             MetricTile("Aceite caja (ATF)", atf, "°C", m, sub = "Sin verificar contra escáner", icon = TgIcon.THERMO)
         },
         { m -> IdleTile(status, m) },
+        { m -> MetricTile("Recorrido del viaje", OverlayModel.tripKm(state.tripKm), "km", m, icon = TgIcon.SPEED) },
     )
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         tiles.chunked(columns).forEach { row ->

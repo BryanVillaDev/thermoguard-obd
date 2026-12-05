@@ -31,7 +31,7 @@ El panel muestra la detención actual con motor encendido (velocidad ≤ 5 km/h 
 
 ## Km recorridos
 
-Sin GPS ni permisos de ubicación. Cada viaje suma la velocidad del PID `010D` en el tiempo (décimas de km). Si la ECU entrega el contador `0131` (km desde el último borrado de códigos, en km enteros), se lee al inicio y cada 30 s y acota el total: lo que se recorrió durante un corte de Bluetooth no se pierde y el error del velocímetro no pasa de 1 km. El odómetro total (`01A6`) solo existe en carros de 2019 en adelante. El Historial muestra los km de cada viaje y el total; el CSV trae `distance_km` acumulado en cada fila.
+Sin GPS ni permisos de ubicación. Cada viaje suma la velocidad del PID `010D` en el tiempo (décimas de km). Si la ECU entrega el contador `0131` (km desde el último borrado de códigos, en km enteros), se lee al inicio y cada 30 s y acota el total: lo que se recorrió durante un corte de Bluetooth no se pierde y el error del velocímetro no pasa de 1 km. El odómetro total (`01A6`) solo existe en carros de 2019 en adelante. El panel y el indicador flotante (opción "Km del viaje") muestran los km del viaje en curso; el Historial, los de cada viaje y el total; el CSV trae `distance_km` acumulado en cada fila.
 
 ## Lo que OBD-II genérico no puede decir
 
@@ -97,7 +97,7 @@ Límites: no funciona tras "Forzar detención" hasta volver a abrir la app; requ
 
 ## Uso
 
-- **Panel**: medidor semicircular, temperatura actual, estado, máxima de la sesión, tendencia, RPM, velocidad, voltaje, carga, ATF, ralentí, gráfica de 5 minutos, edad del dato y botón del overlay.
+- **Panel**: medidor semicircular, temperatura actual, estado, máxima de la sesión, tendencia, RPM, velocidad, voltaje, carga, ATF, ralentí, km del viaje, gráfica de 5 minutos, edad del dato y botón del overlay.
 - **Modo conducción**: solo temperatura, estado y tendencia en grande. No requiere interacción con el vehículo en movimiento.
 - **Overlay**: actívalo desde el panel. Para moverlo, activa "Modo configuración" en Ajustes, arrástralo y vuelve a modo conducción (no táctil).
 - **Ajustes**: umbrales, sonido, vibración, voz, botones de prueba, pantalla encendida e instrucciones de batería.

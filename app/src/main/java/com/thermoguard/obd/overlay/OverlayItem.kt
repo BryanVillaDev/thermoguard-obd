@@ -17,12 +17,13 @@ enum class OverlayItem(val label: String) {
     DATA_AGE("Antigüedad del dato"),
     SPEED("Velocidad"),
     RPM("RPM"),
+    TRIP_KM("Km del viaje"),
     ECU_LINK("Conexión ECU");
 
     companion object {
         val DEFAULTS = setOf(STATE, TREND, SPEED, ECU_LINK)
         val TEMPERATURE = listOf(STATE, TREND, SESSION_MAX, DATA_AGE)
-        val VEHICLE = listOf(SPEED, RPM, ECU_LINK)
+        val VEHICLE = listOf(SPEED, RPM, TRIP_KM, ECU_LINK)
 
         /** Nombres guardados a enum; los desconocidos (versiones viejas o futuras) se ignoran. */
         fun parse(names: Set<String>): Set<OverlayItem> = names.mapNotNull { n -> entries.find { it.name == n } }.toSet()
@@ -69,6 +70,7 @@ data class OverlayModel(
                 if (OverlayItem.SESSION_MAX in items) add(OverlayCell("MÁX", t.maxC?.let { "${it.roundToInt()}°" } ?: "--"))
                 if (OverlayItem.SPEED in items) add(OverlayCell("KM/H", metric(s, Metric.SPEED)))
                 if (OverlayItem.RPM in items) add(OverlayCell("RPM", metric(s, Metric.RPM)))
+                if (OverlayItem.TRIP_KM in items) add(OverlayCell("KM", if (s.running) tripKm(s.tripKm) else "--"))
                 val age = t.ageMs
                 if (OverlayItem.DATA_AGE in items && age != null && age > 2000) {
                     add(OverlayCell("DATO", if (age < 60_000) "${age / 1000} s" else ">1 min"))
@@ -90,6 +92,9 @@ data class OverlayModel(
                 cells = cells,
             )
         }
+
+        /** Decimas hasta 100 km para que la celda (48 dp) no se desborde. */
+        fun tripKm(km: Double): String = String.format(ES, if (km < 100) "%.1f" else "%.0f", km)
 
         /** Nunca un 0 inventado: "--" sin dato reciente, "N/D" si el vehiculo no lo soporta. */
         private fun metric(s: MonitorState, m: Metric): String {
