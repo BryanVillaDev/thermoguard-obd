@@ -1,31 +1,30 @@
 package com.thermoguard.obd.ui.dashboard
 
-import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.text.format.DateFormat
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -33,20 +32,17 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -55,15 +51,18 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.thermoguard.obd.NotificationWarningCard
 import com.thermoguard.obd.core.alerts.AlertDecision
 import com.thermoguard.obd.core.alerts.AlertLevel
 import com.thermoguard.obd.core.obd.Metric
@@ -74,30 +73,38 @@ import com.thermoguard.obd.data.preferences.AppSettings
 import com.thermoguard.obd.data.repository.ChartPoint
 import com.thermoguard.obd.data.repository.ConnectionPhase
 import com.thermoguard.obd.data.repository.MonitorState
-import com.thermoguard.obd.NotificationWarningCard
+import com.thermoguard.obd.ui.components.ClusterGauge
+import com.thermoguard.obd.ui.components.SimTag
+import com.thermoguard.obd.ui.components.criticalPulse
 import com.thermoguard.obd.ui.theme.LabelCaps
-import com.thermoguard.obd.ui.theme.NumberHuge
+import com.thermoguard.obd.ui.theme.LineIcon
 import com.thermoguard.obd.ui.theme.NumberLarge
 import com.thermoguard.obd.ui.theme.NumberMedium
 import com.thermoguard.obd.ui.theme.REFERENCE_DISCLAIMER
 import com.thermoguard.obd.ui.theme.TgBackground
 import com.thermoguard.obd.ui.theme.TgBlue
+import com.thermoguard.obd.ui.theme.TgCrimson
+import com.thermoguard.obd.ui.theme.TgHairline
+import com.thermoguard.obd.ui.theme.TgIcon
 import com.thermoguard.obd.ui.theme.TgOrange
-import com.thermoguard.obd.ui.theme.TgOutline
 import com.thermoguard.obd.ui.theme.TgRed
-import com.thermoguard.obd.ui.theme.TgSurface
+import com.thermoguard.obd.ui.theme.TgSilver
 import com.thermoguard.obd.ui.theme.TgSurfaceHigh
 import com.thermoguard.obd.ui.theme.TgTeal
 import com.thermoguard.obd.ui.theme.TgText
+import com.thermoguard.obd.ui.theme.TgTextDim
 import com.thermoguard.obd.ui.theme.TgTextSecondary
 import com.thermoguard.obd.ui.theme.TgYellow
 import com.thermoguard.obd.ui.theme.ThermoGuardLogo
+import com.thermoguard.obd.ui.theme.glass
 import com.thermoguard.obd.ui.theme.labelEs
 import com.thermoguard.obd.ui.theme.severityColor
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.ceil
-import kotlin.math.cos
 import kotlin.math.floor
-import kotlin.math.sin
 
 @Composable
 fun DashboardScreen(vm: DashboardViewModel, onOpenConnection: () -> Unit, onDrivingMode: () -> Unit) {
@@ -108,13 +115,26 @@ fun DashboardScreen(vm: DashboardViewModel, onOpenConnection: () -> Unit, onDriv
         if (!state.running) {
             EmptyDashboard(onOpenConnection)
         } else if (wide) {
+            // Disposicion de infoentretenimiento: instrumento a la izquierda, widgets a la derecha.
+            // El instrumento queda siempre a la vista; avisos y simulador encabezan la columna derecha.
+            val gauge = (maxHeight - 150.dp).coerceIn(170.dp, 460.dp)
             Row(Modifier.fillMaxSize().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                ScrollColumn(Modifier.weight(1f)) { PrimaryBlock(state, settings, vm) }
-                ScrollColumn(Modifier.weight(1f)) { SecondaryBlock(state, settings, vm, onDrivingMode) }
+                ScrollColumn(Modifier.weight(1f)) {
+                    StatusStrip(state, compact = true)
+                    HeroPanel(state.thermal, settings.thermal, gauge)
+                }
+                ScrollColumn(Modifier.weight(1f)) {
+                    Banners(state, vm)
+                    MetricsGrid(state, columns = 2)
+                    SecondaryBlock(state, settings, vm, onDrivingMode)
+                }
             }
         } else {
             ScrollColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                PrimaryBlock(state, settings, vm)
+                StatusStrip(state)
+                Banners(state, vm)
+                HeroPanel(state.thermal, settings.thermal, 340.dp)
+                MetricsGrid(state, columns = 2)
                 SecondaryBlock(state, settings, vm, onDrivingMode)
             }
         }
@@ -123,42 +143,72 @@ fun DashboardScreen(vm: DashboardViewModel, onOpenConnection: () -> Unit, onDriv
 
 @Composable
 private fun ScrollColumn(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) =
-    Column(modifier.verticalScroll(rememberScrollState()).padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+    Column(modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
 
-/** (1) cabecera, simulador, alerta, (2-6) indicador, estado, maximo y tendencia. */
 @Composable
-private fun PrimaryBlock(state: MonitorState, settings: AppSettings, vm: DashboardViewModel) {
-    DashHeader(state)
+private fun Banners(state: MonitorState, vm: DashboardViewModel) {
     if (state.simulated) SimBanner(state)
     AlertBanner(state.alert, vm::acknowledge)
-    SectionCard {
-        ThermalGauge(state.thermal, settings.thermal)
-        ThermalSummary(state.thermal)
-    }
 }
 
-/** (7) metricas, (8) grafica, (9) edad del dato, (10) overlay y acciones. */
+/** Grafica, edad del dato, acciones y overlay. */
 @Composable
 private fun SecondaryBlock(state: MonitorState, settings: AppSettings, vm: DashboardViewModel, onDrivingMode: () -> Unit) {
-    MetricsGrid(state)
     SectionCard("Últimos 5 minutos") { ThermalChart(state.chart, state.now, settings.thermal) }
     DataAge(state.thermal)
+    Button(onDrivingMode, Modifier.fillMaxWidth().height(60.dp)) {
+        LineIcon(TgIcon.DRIVE, color = TgBackground, size = 22.dp)
+        Spacer(Modifier.width(10.dp))
+        Text("Modo conducción", style = MaterialTheme.typography.titleMedium)
+    }
+    OutlinedButton(vm::stop, Modifier.fillMaxWidth().height(52.dp), border = androidx.compose.foundation.BorderStroke(1.dp, TgHairline)) {
+        LineIcon(TgIcon.STOP, color = TgText, size = 18.dp)
+        Spacer(Modifier.width(8.dp))
+        Text("Detener monitorización", color = TgText)
+    }
     NotificationWarningCard()
     OverlayControls(vm, settings, state.overlayPermissionMissing)
-    Button(onDrivingMode, Modifier.fillMaxWidth().height(56.dp)) { Text("Modo conducción", style = MaterialTheme.typography.titleMedium) }
-    OutlinedButton(vm::stop, Modifier.fillMaxWidth()) { Text("Detener monitorización") }
+    Spacer(Modifier.height(8.dp))
 }
 
-// ---------- Cabecera y banners ----------
+// ---------- Franja de estado ----------
 
 @Composable
-private fun DashHeader(state: MonitorState) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ThermoGuardLogo(size = 32.dp)
-        Spacer(Modifier.width(8.dp))
-        Text("ThermoGuard", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        val (text, color) = connectionStatus(state)
-        StatusChip(text, color)
+private fun rememberClock(): String {
+    val context = LocalContext.current
+    val pattern = if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm"
+    val time by produceState(SimpleDateFormat(pattern, Locale.getDefault()).format(Date()), pattern) {
+        while (true) {
+            value = SimpleDateFormat(pattern, Locale.getDefault()).format(Date())
+            delay(60_000 - System.currentTimeMillis() % 60_000)
+        }
+    }
+    return time
+}
+
+@Composable
+private fun StatusStrip(state: MonitorState, compact: Boolean = false) {
+    if (compact) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val (text, color) = connectionStatus(state)
+            Box(Modifier.weight(1f)) { StatusChip(text, color) }
+            if (state.simulated) SimTag()
+            Text(rememberClock(), style = NumberMedium, color = TgText, modifier = Modifier.padding(start = 4.dp))
+        }
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ThermoGuardLogo(size = 26.dp)
+            Spacer(Modifier.width(10.dp))
+            Text("ThermoGuard", style = MaterialTheme.typography.titleMedium, color = TgText, modifier = Modifier.weight(1f))
+            Text(rememberClock(), style = NumberMedium, color = TgText)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val (text, color) = connectionStatus(state)
+            StatusChip(text, color)
+            if (state.simulated) SimTag()
+        }
     }
 }
 
@@ -179,8 +229,11 @@ fun connectionStatus(state: MonitorState): Pair<String, Color> = when {
 
 @Composable
 private fun SimBanner(state: MonitorState) {
-    Surface(color = TgOrange, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) {
+    Row(
+        Modifier.fillMaxWidth().background(TgOrange, RoundedCornerShape(22.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
             Text("MODO SIMULADOR: ${state.scenario?.label ?: ""}", color = TgBackground, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
             Text("Datos ficticios. No provienen del vehículo.", color = TgBackground, style = MaterialTheme.typography.bodyMedium)
         }
@@ -196,105 +249,45 @@ private fun AlertBanner(alert: AlertDecision, onAck: () -> Unit) {
         AlertLevel.MONITORING_LOST -> "MONITORIZACIÓN PERDIDA"
         else -> "ADVERTENCIA"
     }
-    Surface(color = color, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = LabelCaps, color = TgBackground)
-            Text(alert.message, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = TgBackground)
-            if (alert.continuousSound) {
-                Button(
-                    onAck, Modifier.fillMaxWidth().height(64.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = TgBackground, contentColor = TgText),
-                ) { Text("Reconocer alarma", style = MaterialTheme.typography.titleLarge) }
-            } else if (alert.acknowledged) {
-                Text("Alarma reconocida: el sonido se silenció por un tiempo, la condición sigue activa.", color = TgBackground, style = MaterialTheme.typography.bodySmall)
-            }
+    Column(
+        Modifier.fillMaxWidth().background(color, RoundedCornerShape(24.dp)).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(title, style = LabelCaps, color = TgBackground, fontWeight = FontWeight.Bold)
+        Text(alert.message, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = TgBackground)
+        if (alert.continuousSound) {
+            Button(
+                onAck, Modifier.fillMaxWidth().height(64.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = TgBackground, contentColor = TgText),
+            ) { Text("Reconocer alarma", style = MaterialTheme.typography.titleLarge) }
+        } else if (alert.acknowledged) {
+            Text("Alarma reconocida: el sonido se silenció por un tiempo, la condición sigue activa.", color = TgBackground, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
-// ---------- Indicador semicircular ----------
-
-private const val G_MIN = 40f
-private const val G_MAX = 130f
-
-private fun angleOf(c: Double): Float = 180f + ((c.toFloat().coerceIn(G_MIN, G_MAX) - G_MIN) / (G_MAX - G_MIN)) * 180f
+// ---------- Instrumento principal ----------
 
 @Composable
-private fun ThermalGauge(status: ThermalStatus, cfg: ThermalConfig) {
-    val current = status.currentC
+private fun HeroPanel(status: ThermalStatus, cfg: ThermalConfig, gaugeSize: Dp) {
     val stale = status.isStale
-    val color by animateColorAsState(severityColor(status.state, stale), label = "gaugeColor")
-    val sweep by animateFloatAsState(if (current == null) 0f else angleOf(current) - 180f, tween(600), label = "gaugeSweep")
-    val measurer = rememberTextMeasurer()
-    Box(Modifier.fillMaxWidth().aspectRatio(1.55f), contentAlignment = Alignment.BottomCenter) {
-        Canvas(Modifier.fillMaxSize()) {
-            val stroke = size.width * 0.055f
-            val r = minOf(size.width / 2 - stroke, size.height - stroke)
-            val c = Offset(size.width / 2, r + stroke)
-            val arcTopLeft = Offset(c.x - r, c.y - r)
-            val arcSize = Size(2 * r, 2 * r)
-            drawArc(TgSurfaceHigh, 180f, 180f, false, arcTopLeft, arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
-            if (current != null) {
-                drawArc(color, 180f, sweep, false, arcTopLeft, arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
-            }
-            // Zonas en los umbrales configurados, en un arco fino interior.
-            val zr = r - stroke * 1.1f
-            val zones = listOf(
-                G_MIN.toDouble() to cfg.stableFromC to TgBlue,
-                cfg.stableFromC to cfg.elevatedFromC to TgTeal,
-                cfg.elevatedFromC to cfg.warningFromC to TgYellow,
-                cfg.warningFromC to cfg.criticalFromC to TgOrange,
-                cfg.criticalFromC to G_MAX.toDouble() to TgRed,
-            )
-            for ((range, zc) in zones) {
-                val a0 = angleOf(range.first)
-                val a1 = angleOf(range.second)
-                if (a1 > a0) drawArc(zc.copy(alpha = 0.75f), a0, a1 - a0, false, Offset(c.x - zr, c.y - zr), Size(2 * zr, 2 * zr), style = Stroke(stroke * 0.28f))
-            }
-            for (v in listOf(40, 60, 80, 100, 120, 130)) {
-                drawLabel(measurer, v.toString(), polar(c, r - stroke * 2.4f, angleOf(v.toDouble())))
-            }
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            val numberColor = when {
-                current == null -> TgTextSecondary
-                stale -> TgTextSecondary.copy(alpha = 0.55f)
-                else -> color
-            }
-            Text(formatTemp(current), style = NumberHuge, color = numberColor)
-            Text("°C refrigerante", style = MaterialTheme.typography.labelMedium, color = TgTextSecondary)
-        }
-    }
-}
-
-private fun polar(c: Offset, radius: Float, deg: Float): Offset {
-    val rad = Math.toRadians(deg.toDouble())
-    return Offset(c.x + radius * cos(rad).toFloat(), c.y + radius * sin(rad).toFloat())
-}
-
-private val axisLabelStyle = TextStyle(color = TgTextSecondary, fontSize = 11.sp, fontFeatureSettings = "tnum")
-
-private fun DrawScope.drawLabel(measurer: TextMeasurer, text: String, center: Offset) {
-    val layout = measurer.measure(text, axisLabelStyle)
-    drawText(layout, topLeft = Offset(center.x - layout.size.width / 2f, center.y - layout.size.height / 2f))
-}
-
-@Composable
-private fun ThermalSummary(status: ThermalStatus) {
-    val stale = status.isStale
-    val color by animateColorAsState(severityColor(status.state, stale), label = "stateColor")
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val animated by animateColorAsState(severityColor(status.state, stale), tween(300), label = "stateColor")
+    val color = if (stale) severityColor(status.state, true) else animated
+    Column(
+        Modifier.fillMaxWidth().glass().padding(horizontal = 16.dp, vertical = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        ClusterGauge(status, cfg, Modifier.widthIn(max = gaugeSize).fillMaxWidth())
         if (stale && status.currentC != null) {
             Text("Dato desactualizado (${(status.ageMs ?: 0) / 1000} s)", color = TgYellow, style = MaterialTheme.typography.titleSmall)
         }
-        Text(status.state.labelEs(), color = color, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Dot(color, 8)
+            Spacer(Modifier.width(10.dp))
+            Text(status.state.labelEs(), color = color, style = MaterialTheme.typography.headlineSmall)
+        }
         Text(REFERENCE_DISCLAIMER, color = TgTextSecondary, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-    }
-    Spacer(Modifier.height(8.dp))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        MetricTile("Máxima de la sesión", formatTemp(status.maxC), "°C", Modifier.weight(1f))
-        MetricTile("Tendencia", status.trendCPerMin?.let { "%s %+.1f".format(trendGlyph(it), it) } ?: "--", "°C/min", Modifier.weight(1f),
-            sub = if (status.trendCPerMin == null) "Calculando" else null)
     }
 }
 
@@ -308,12 +301,13 @@ fun trendGlyph(t: Double?): String = when {
     else -> "▶"
 }
 
-// ---------- Metricas secundarias ----------
+// ---------- Widgets de metricas ----------
 
 @Composable
-private fun MetricsGrid(state: MonitorState) {
+private fun MetricsGrid(state: MonitorState, columns: Int) {
     val t = state.telemetry
     val now = state.now
+    val status = state.thermal
     fun value(m: Metric, fmt: String, maxAge: Long = 5000): String =
         if (t[m]?.availability == Availability.UNSUPPORTED) "No soportado" else t.fresh(m, now, maxAge)?.let { fmt.format(it) } ?: "--"
 
@@ -322,19 +316,79 @@ private fun MetricsGrid(state: MonitorState) {
     val (vLabel, vValue, vSub) = if (ecuV != null) Triple("Voltaje ECU", "%.1f".format(ecuV), null)
     else Triple("Voltaje adaptador", value(Metric.ADAPTER_VOLTAGE, "%.1f", 15_000), "Medido por el ELM327 (ATRV), no por la ECU")
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetricTile("RPM", value(Metric.RPM, "%.0f"), "rpm", Modifier.weight(1f))
-            MetricTile("Velocidad", value(Metric.SPEED, "%.0f"), "km/h", Modifier.weight(1f))
+    val tiles: List<@Composable (Modifier) -> Unit> = listOf(
+        { m -> MetricTile("Máxima de la sesión", formatTemp(status.maxC), "°C", m, icon = TgIcon.PEAK) },
+        { m -> TrendTile(status.trendCPerMin, m) },
+        { m -> MetricTile("RPM", value(Metric.RPM, "%.0f"), "rpm", m, icon = TgIcon.RPM) },
+        { m -> MetricTile("Velocidad", value(Metric.SPEED, "%.0f"), "km/h", m, icon = TgIcon.SPEED) },
+        { m -> MetricTile(vLabel, vValue, "V", m, sub = vSub, icon = TgIcon.VOLT) },
+        { m -> MetricTile("Carga motor", value(Metric.ENGINE_LOAD, "%.0f"), "%", m, icon = TgIcon.LOAD) },
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        tiles.chunked(columns).forEach { row ->
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.forEach { it(Modifier.weight(1f).fillMaxHeight()) }
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetricTile(vLabel, vValue, "V", Modifier.weight(1f), sub = vSub)
-            MetricTile("Carga motor", value(Metric.ENGINE_LOAD, "%.0f"), "%", Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun TileFrame(label: String, icon: TgIcon?, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.glass(RoundedCornerShape(20.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                LineIcon(icon, color = TgSilver, size = 18.dp)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(label.uppercase(), style = LabelCaps, color = TgTextSecondary, maxLines = 2)
+        }
+        content()
+    }
+}
+
+@Composable
+private fun TrendTile(trend: Double?, modifier: Modifier) {
+    TileFrame("Tendencia", TgIcon.TREND, modifier) {
+        if (trend == null) {
+            Text("--", style = NumberMedium, color = TgTextSecondary)
+            Text("Calculando", style = MaterialTheme.typography.bodySmall, color = TgTextSecondary)
+        } else {
+            // Misma banda muerta que trendGlyph: flecha arriba, abajo o estable.
+            val deg = when {
+                trend > 0.3 -> -90f
+                trend < -0.3 -> 90f
+                else -> 0f
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LineIcon(TgIcon.CHEVRON, Modifier.rotate(deg), color = TgText, size = 22.dp)
+                Spacer(Modifier.width(4.dp))
+                Text("%+.1f".format(trend), style = NumberLarge, color = TgText, maxLines = 1)
+                Spacer(Modifier.width(4.dp))
+                Text("°C/min", style = MaterialTheme.typography.labelMedium, color = TgTextSecondary, modifier = Modifier.padding(top = 8.dp))
+            }
         }
     }
 }
 
 // ---------- Grafica de 5 minutos ----------
+
+private val axisLabelStyle = TextStyle(color = TgTextDim, fontSize = 10.sp, fontFeatureSettings = "tnum")
+
+private fun DrawScope.drawLabel(measurer: TextMeasurer, text: String, center: Offset) {
+    val layout = measurer.measure(text, axisLabelStyle)
+    drawText(layout, topLeft = Offset(center.x - layout.size.width / 2f, center.y - layout.size.height / 2f))
+}
+
+/** Curva suavizada por puntos medios, desde el punto actual del trazo hasta el ultimo punto. */
+private fun Path.curveThrough(pts: List<Offset>) {
+    for (i in 1 until pts.size) {
+        val a = pts[i - 1]
+        val b = pts[i]
+        quadraticTo(a.x, a.y, (a.x + b.x) / 2, (a.y + b.y) / 2)
+    }
+    lineTo(pts.last().x, pts.last().y)
+}
 
 @Composable
 private fun ThermalChart(points: List<ChartPoint>, now: Long, cfg: ThermalConfig) {
@@ -343,11 +397,11 @@ private fun ThermalChart(points: List<ChartPoint>, now: Long, cfg: ThermalConfig
         Text("Sin lecturas en los últimos 5 minutos", color = TgTextSecondary, style = MaterialTheme.typography.bodyMedium)
         return
     }
-    Canvas(Modifier.fillMaxWidth().height(180.dp)) {
-        val left = 32.dp.toPx()
+    Canvas(Modifier.fillMaxWidth().height(170.dp)) {
+        val left = 30.dp.toPx()
         val bottom = 20.dp.toPx()
         val top = 8.dp.toPx()
-        val right = 8.dp.toPx()
+        val right = 6.dp.toPx()
         val w = size.width - left - right
         val h = size.height - top - bottom
         val end = maxOf(now, points.last().t)
@@ -361,7 +415,7 @@ private fun ThermalChart(points: List<ChartPoint>, now: Long, cfg: ThermalConfig
         val step = if (hi - lo > 60) 20 else 10
         var v = lo
         while (v <= hi) {
-            drawLine(TgOutline, Offset(left, y(v)), Offset(left + w, y(v)), strokeWidth = 1f)
+            drawLine(Color(0xFF1C2026), Offset(left, y(v)), Offset(left + w, y(v)), strokeWidth = 1f)
             drawLabel(measurer, "%.0f".format(v), Offset(left / 2, y(v)))
             v += step
         }
@@ -369,29 +423,33 @@ private fun ThermalChart(points: List<ChartPoint>, now: Long, cfg: ThermalConfig
             val label = if (m == 5) "0 min" else "-${5 - m}"
             drawLabel(measurer, label, Offset(x(start + m * 60_000L).coerceIn(left + 12f, left + w - 18f), top + h + bottom / 2))
         }
-        val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+        val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 6.dp.toPx()))
         listOf(cfg.elevatedFromC to TgYellow, cfg.warningFromC to TgOrange, cfg.criticalFromC to TgRed).forEach { (c, col) ->
-            drawLine(col.copy(alpha = 0.8f), Offset(left, y(c)), Offset(left + w, y(c)), strokeWidth = 1.5.dp.toPx(), pathEffect = dash)
+            drawLine(col.copy(alpha = 0.7f), Offset(left, y(c)), Offset(left + w, y(c)), strokeWidth = 1.dp.toPx(), pathEffect = dash)
         }
 
-        // Trazo suavizado; un hueco de mas de 10 s corta la linea en vez de inventar datos.
-        val path = Path()
-        var prev: Offset? = null
-        var prevT = 0L
+        // Tramos continuos; un hueco de mas de 10 s corta la linea en vez de inventar datos.
+        val segments = mutableListOf<MutableList<Offset>>()
+        var prevT = Long.MIN_VALUE
         for (p in visible) {
-            val o = Offset(x(p.t), y(p.smoothC))
-            val pv = prev
-            if (pv == null || p.t - prevT > 10_000) {
-                pv?.let { path.lineTo(it.x, it.y) }
-                path.moveTo(o.x, o.y)
-            } else {
-                path.quadraticBezierTo(pv.x, pv.y, (pv.x + o.x) / 2, (pv.y + o.y) / 2)
-            }
-            prev = o
+            if (segments.isEmpty() || p.t - prevT > 10_000) segments.add(mutableListOf())
+            segments.last().add(Offset(x(p.t), y(p.smoothC)))
             prevT = p.t
         }
-        prev?.let { path.lineTo(it.x, it.y) }
-        drawPath(path, TgText, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        val base = top + h
+        val fill = Brush.verticalGradient(listOf(TgSilver.copy(alpha = 0.22f), Color.Transparent), startY = top, endY = base)
+        for (seg in segments) {
+            val first = seg.first()
+            val area = Path().apply { moveTo(first.x, base); lineTo(first.x, first.y); curveThrough(seg); lineTo(seg.last().x, base); close() }
+            drawPath(area, fill)
+            val line = Path().apply { moveTo(first.x, first.y); curveThrough(seg) }
+            drawPath(line, TgText.copy(alpha = 0.12f), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(line, TgText, style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        segments.lastOrNull()?.lastOrNull()?.let {
+            drawCircle(TgText.copy(alpha = 0.18f), 7.dp.toPx(), it)
+            drawCircle(TgText, 3.dp.toPx(), it)
+        }
     }
 }
 
@@ -407,16 +465,14 @@ private fun DataAge(status: ThermalStatus) {
         else -> "Última lectura hace ${age / 1000} s" to TgTextSecondary
     }
     val animated by animateColorAsState(color, label = "ageColor")
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Dot(animated)
-        Spacer(Modifier.width(8.dp))
+    val pulse = criticalPulse(age != null && age > 10_000)
+    Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Dot(animated.copy(alpha = pulse))
+        Spacer(Modifier.width(10.dp))
         Text(text, color = animated, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
     }
 }
 
-// ---------- Overlay ----------
-
-/** Activa o desactiva el indicador flotante; pide el permiso de superposicion si falta. */
 // ---------- Estado vacio ----------
 
 @Composable
@@ -424,15 +480,25 @@ private fun EmptyDashboard(onOpenConnection: () -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
     ) {
-        ThermoGuardLogo(size = 72.dp)
-        Text("Sin monitorización activa", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Box(contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(180.dp)) {
+                drawCircle(Brush.radialGradient(listOf(TgCrimson.copy(alpha = 0.22f), Color.Transparent)))
+                drawCircle(TgHairline, size.minDimension * 0.36f, style = Stroke(1.dp.toPx()))
+            }
+            ThermoGuardLogo(size = 76.dp)
+        }
+        Text("Sin monitorización activa", style = MaterialTheme.typography.headlineMedium, color = TgText, textAlign = TextAlign.Center)
         Text(
             "Conecta el adaptador ELM327 o inicia el modo simulador desde Conexión.",
             color = TgTextSecondary, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge,
         )
-        Button(onOpenConnection, Modifier.fillMaxWidth().height(56.dp)) { Text("Ir a Conexión", style = MaterialTheme.typography.titleMedium) }
+        Button(onOpenConnection, Modifier.widthIn(max = 420.dp).fillMaxWidth().height(56.dp)) {
+            LineIcon(TgIcon.LINK, color = TgBackground, size = 20.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("Ir a Conexión", style = MaterialTheme.typography.titleMedium)
+        }
         Text(
             "ThermoGuard es un monitor complementario: no reemplaza el indicador del tablero ni certifica que el vehículo sea seguro.",
             color = TgTextSecondary, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall,
@@ -442,74 +508,82 @@ private fun EmptyDashboard(onOpenConnection: () -> Unit) {
 
 // ---------- Componentes compartidos ----------
 
+/** Grupo con encabezado en mayusculas fuera de un panel de vidrio. */
 @Composable
 fun SectionCard(title: String? = null, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(color = TgSurface, shape = RoundedCornerShape(16.dp), modifier = modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (title != null) Text(title.uppercase(), style = LabelCaps, color = TgTextSecondary)
-            content()
-        }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (title != null) Text(title.uppercase(), style = LabelCaps, color = TgTextSecondary, modifier = Modifier.padding(start = 6.dp))
+        Column(Modifier.fillMaxWidth().glass().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
 }
 
 @Composable
 fun WarningCard(title: String, body: String, color: Color = TgYellow, action: (@Composable () -> Unit)? = null) {
-    Surface(
-        color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.6f)), modifier = Modifier.fillMaxWidth(),
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        Modifier.fillMaxWidth().glass(shape, tint = color.copy(alpha = 0.08f)).border(1.dp, color.copy(alpha = 0.35f), shape).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Dot(color)
+            Spacer(Modifier.width(10.dp))
             Text(title, color = color, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(body, color = TgText, style = MaterialTheme.typography.bodyMedium)
-            action?.invoke()
         }
+        Text(body, color = TgText, style = MaterialTheme.typography.bodyMedium)
+        action?.invoke()
     }
 }
 
 @Composable
 fun StatusChip(text: String, color: Color) {
     val animated by animateColorAsState(color, label = "chipColor")
-    Surface(color = animated.copy(alpha = 0.14f), shape = RoundedCornerShape(50), border = BorderStroke(1.dp, animated.copy(alpha = 0.5f))) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Dot(animated)
-            Spacer(Modifier.width(6.dp))
-            Text(text, color = animated, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+    Row(
+        Modifier.background(animated.copy(alpha = 0.12f), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
+            Dot(animated.copy(alpha = 0.25f), 14)
+            Dot(animated, 7)
         }
+        Spacer(Modifier.width(8.dp))
+        Text(text, color = animated, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
 
 @Composable
-fun MetricTile(label: String, value: String, unit: String, modifier: Modifier = Modifier, sub: String? = null) {
-    Surface(color = TgSurface, shape = RoundedCornerShape(12.dp), modifier = modifier) {
-        Column(Modifier.padding(12.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = TgTextSecondary, maxLines = 1)
-            Spacer(Modifier.height(4.dp))
-            val numeric = value != "--" && value != "No soportado"
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    value,
-                    style = if (numeric) NumberLarge else NumberMedium,
-                    color = if (numeric) TgText else TgTextSecondary,
-                    maxLines = 1,
-                )
-                if (numeric) {
-                    Spacer(Modifier.width(4.dp))
-                    Text(unit, style = MaterialTheme.typography.labelMedium, color = TgTextSecondary, modifier = Modifier.padding(bottom = 4.dp))
-                }
+fun MetricTile(label: String, value: String, unit: String, modifier: Modifier = Modifier, sub: String? = null, icon: TgIcon? = null) {
+    TileFrame(label, icon, modifier) {
+        val numeric = value != "--" && value != "No soportado"
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                value,
+                style = if (numeric) NumberLarge else NumberMedium,
+                color = if (numeric) TgText else TgTextSecondary,
+                maxLines = 1,
+            )
+            if (numeric) {
+                Spacer(Modifier.width(4.dp))
+                Text(unit, style = MaterialTheme.typography.labelMedium, color = TgTextSecondary, modifier = Modifier.padding(bottom = 5.dp))
             }
-            if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = TgTextSecondary)
         }
+        if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = TgTextSecondary)
     }
 }
 
 @Composable
 fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Switch, onValueChange = onChange).padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(value = checked, role = Role.Switch, onValueChange = onChange).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Switch(checked, onCheckedChange = null)
+        Text(label, Modifier.weight(1f).padding(end = 12.dp), style = MaterialTheme.typography.bodyLarge, color = TgText)
+        Switch(
+            checked, onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = TgText, checkedTrackColor = TgCrimson, checkedBorderColor = TgCrimson,
+                uncheckedThumbColor = TgTextSecondary, uncheckedTrackColor = TgSurfaceHigh, uncheckedBorderColor = TgHairline,
+            ),
+        )
     }
 }
 

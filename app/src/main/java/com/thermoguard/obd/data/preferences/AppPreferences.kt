@@ -8,8 +8,11 @@ import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.thermoguard.obd.core.thermal.ThermalConfig
+import com.thermoguard.obd.overlay.OverlayItem
+import com.thermoguard.obd.overlay.OverlaySize
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -30,7 +33,12 @@ data class AppSettings(
     val overlayX: Int = -1,
     val overlayY: Int = -1,
     /** true = modo conduccion: el overlay no recibe toques. */
-    val overlayLocked: Boolean = true,
+    val overlayLocked: Boolean = false,
+    /** Datos extra del overlay; la temperatura siempre se muestra. */
+    val overlayItems: Set<OverlayItem> = OverlayItem.DEFAULTS,
+    val overlaySize: OverlaySize = OverlaySize.MEDIUM,
+    /** Opacidad del fondo del overlay, 60..100 %. */
+    val overlayOpacity: Int = 92,
     val simTimeScale: Int = 10,
 )
 
@@ -56,6 +64,9 @@ class AppPreferences(private val context: Context) {
         val overlayX = intPreferencesKey("overlay_x")
         val overlayY = intPreferencesKey("overlay_y")
         val overlayLocked = booleanPreferencesKey("overlay_locked")
+        val overlayItems = stringSetPreferencesKey("overlay_items")
+        val overlaySize = stringPreferencesKey("overlay_size")
+        val overlayOpacity = intPreferencesKey("overlay_opacity")
         val simScale = intPreferencesKey("sim_scale")
     }
 
@@ -84,6 +95,9 @@ class AppPreferences(private val context: Context) {
             overlayX = p[K.overlayX] ?: d.overlayX,
             overlayY = p[K.overlayY] ?: d.overlayY,
             overlayLocked = p[K.overlayLocked] ?: d.overlayLocked,
+            overlayItems = p[K.overlayItems]?.let(OverlayItem::parse) ?: d.overlayItems,
+            overlaySize = OverlaySize.entries.find { it.name == p[K.overlaySize] } ?: d.overlaySize,
+            overlayOpacity = (p[K.overlayOpacity] ?: d.overlayOpacity).coerceIn(60, 100),
             simTimeScale = p[K.simScale] ?: d.simTimeScale,
         )
     }
@@ -114,5 +128,8 @@ class AppPreferences(private val context: Context) {
     suspend fun setOverlayEnabled(v: Boolean) = context.dataStore.edit { it[K.overlayEnabled] = v }
     suspend fun setOverlayLocked(v: Boolean) = context.dataStore.edit { it[K.overlayLocked] = v }
     suspend fun setOverlayPosition(x: Int, y: Int) = context.dataStore.edit { it[K.overlayX] = x; it[K.overlayY] = y }
+    suspend fun setOverlayItems(v: Set<OverlayItem>) = context.dataStore.edit { it[K.overlayItems] = v.map { i -> i.name }.toSet() }
+    suspend fun setOverlaySize(v: OverlaySize) = context.dataStore.edit { it[K.overlaySize] = v.name }
+    suspend fun setOverlayOpacity(v: Int) = context.dataStore.edit { it[K.overlayOpacity] = v.coerceIn(60, 100) }
     suspend fun setSimTimeScale(v: Int) = context.dataStore.edit { it[K.simScale] = v }
 }

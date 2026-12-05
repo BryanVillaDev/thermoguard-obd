@@ -1,6 +1,16 @@
 package com.thermoguard.obd.ui.diagnostics
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
+import com.thermoguard.obd.ui.components.RowDivider
+import com.thermoguard.obd.ui.components.ScreenTitle
+import com.thermoguard.obd.ui.theme.LabelCaps
+import com.thermoguard.obd.ui.theme.LineIcon
+import com.thermoguard.obd.ui.theme.TgIcon
+import com.thermoguard.obd.ui.theme.glass
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,13 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,26 +51,25 @@ fun DiagnosticsScreen() {
     val dtc = state.dtc
 
     Column(
-        Modifier.fillMaxSize().background(Tg.Background).verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Diagnóstico", style = MaterialTheme.typography.headlineSmall, color = Tg.Text, modifier = Modifier.weight(1f))
-            if (state.simulated) SimBadge()
-        }
+        ScreenTitle("Diagnóstico", "Solo lectura OBD-II", trailing = if (state.simulated) ({ SimBadge() }) else null)
 
-        Card {
-            Text("Códigos de falla (DTC)", style = MaterialTheme.typography.titleMedium, color = Tg.Text)
-            Spacer(Modifier.size(8.dp))
+        Card("Códigos de falla (DTC)") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = { MonitoringService.send(context, MonitoringService.ACTION_READ_DTC) },
                     enabled = state.ecuOnline && !state.dtcInProgress,
-                    colors = ButtonDefaults.buttonColors(containerColor = Tg.Teal, contentColor = Tg.Background),
-                ) { Text("Leer códigos (modo 03 y 07)") }
+                    modifier = Modifier.height(52.dp),
+                ) {
+                    LineIcon(TgIcon.DIAG, color = if (state.ecuOnline && !state.dtcInProgress) Tg.Background else Tg.TextSecondary, size = 18.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Leer códigos (modo 03 y 07)")
+                }
                 if (state.dtcInProgress) {
                     Spacer(Modifier.width(12.dp))
-                    CircularProgressIndicator(Modifier.size(24.dp), color = Tg.Teal, strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(24.dp), color = Tg.Silver, strokeWidth = 2.dp)
                 }
             }
             if (!state.ecuOnline) {
@@ -91,18 +97,19 @@ fun DiagnosticsScreen() {
             Note("Esta app es solo de lectura: no borra códigos ni actúa sobre el vehículo.")
         }
 
-        Card {
-            Text("Sensores disponibles", style = MaterialTheme.typography.titleMedium, color = Tg.Text)
-            Spacer(Modifier.size(8.dp))
+        Card("Sensores disponibles") {
             val supported = state.supportedPids
-            Metric.entries.filter { it != Metric.ADAPTER_VOLTAGE }.forEach { m ->
+            Metric.entries.filter { it != Metric.ADAPTER_VOLTAGE }.forEachIndexed { i, m ->
                 val (label, color) = when {
                     supported == null -> "Sin detectar" to Tg.TextSecondary
                     m.pid in supported -> "Soportado" to Tg.Teal
                     else -> "No soportado" to Tg.Orange
                 }
-                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    Text(m.label, color = Tg.Text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                if (i > 0) RowDivider()
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(m.label, color = Tg.Text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    Box(Modifier.size(7.dp).background(color, CircleShape))
+                    Spacer(Modifier.width(8.dp))
                     Text(label, color = color, style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -115,7 +122,7 @@ fun DiagnosticsScreen() {
 @Composable
 private fun CodeList(title: String, codes: List<String>, color: Color) {
     Spacer(Modifier.size(8.dp))
-    Text(title, style = MaterialTheme.typography.labelLarge, color = Tg.TextSecondary)
+    Text(title.uppercase(), style = LabelCaps, color = Tg.TextSecondary)
     if (codes.isEmpty()) {
         Text("Ninguno", style = MaterialTheme.typography.bodyMedium, color = Tg.TextSecondary)
     }
@@ -137,8 +144,9 @@ private fun Note(text: String) {
 }
 
 @Composable
-private fun Card(content: @Composable () -> Unit) {
-    Surface(color = Tg.Surface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) { content() }
+private fun Card(title: String, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title.uppercase(), style = LabelCaps, color = Tg.TextSecondary, modifier = Modifier.padding(start = 6.dp))
+        Column(Modifier.fillMaxWidth().glass().padding(18.dp)) { content() }
     }
 }

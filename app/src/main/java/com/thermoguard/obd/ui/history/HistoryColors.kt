@@ -2,19 +2,31 @@ package com.thermoguard.obd.ui.history
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import com.thermoguard.obd.ui.theme.TgBackground
+import com.thermoguard.obd.ui.theme.TgBlue
+import com.thermoguard.obd.ui.theme.TgOrange
+import com.thermoguard.obd.ui.theme.TgRed
+import com.thermoguard.obd.ui.theme.TgSilver
+import com.thermoguard.obd.ui.theme.TgSurface
+import com.thermoguard.obd.ui.theme.TgTeal
+import com.thermoguard.obd.ui.theme.TgText
+import com.thermoguard.obd.ui.theme.TgTextDim
+import com.thermoguard.obd.ui.theme.TgTextSecondary
+import com.thermoguard.obd.ui.theme.TgYellow
 
-/** Tokens locales para no depender del tema mientras se escribe en paralelo. */
+/** Alias de los tokens del tema para Historial y Diagnostico. */
 internal object Tg {
-    val Background = Color(0xFF090D14)
-    val Surface = Color(0xFF151C26)
-    val Teal = Color(0xFF32D9AB)
-    val Cold = Color(0xFF60A5FA)
-    val Yellow = Color(0xFFFACC15)
-    val Orange = Color(0xFFFB923C)
-    val Critical = Color(0xFFEF4444)
-    val Text = Color(0xFFF8FAFC)
-    val TextSecondary = Color(0xFF98A2B3)
-    val Grey = Color(0xFF6B7280)
+    val Background = TgBackground
+    val Surface = TgSurface
+    val Teal = TgTeal
+    val Cold = TgBlue
+    val Yellow = TgYellow
+    val Orange = TgOrange
+    val Critical = TgRed
+    val Text = TgText
+    val TextSecondary = TgTextSecondary
+    val Grey = TgTextDim
+    val Silver: Color = TgSilver
 
     val Tabular = TextStyle(fontFeatureSettings = "tnum")
 }

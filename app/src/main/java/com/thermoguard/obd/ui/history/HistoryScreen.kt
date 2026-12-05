@@ -6,7 +6,21 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import com.thermoguard.obd.ui.components.RowDivider
+import com.thermoguard.obd.ui.components.ScreenTitle
+import com.thermoguard.obd.ui.components.Segmented
+import com.thermoguard.obd.ui.components.SimTag
+import com.thermoguard.obd.ui.theme.LabelCaps
+import com.thermoguard.obd.ui.theme.LineIcon
+import com.thermoguard.obd.ui.theme.NumberMedium
+import com.thermoguard.obd.ui.theme.TgHairline
+import com.thermoguard.obd.ui.theme.TgIcon
+import com.thermoguard.obd.ui.theme.glass
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,11 +39,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,7 +95,7 @@ fun HistoryScreen() {
     val repo = remember { HistoryRepository.from(context.applicationContext) }
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
 
-    Box(Modifier.fillMaxSize().background(Tg.Background)) {
+    Box(Modifier.fillMaxSize()) {
         val id = selectedId
         if (id == null) {
             SessionList(repo) { selectedId = it }
@@ -102,18 +114,15 @@ private fun SessionList(repo: HistoryRepository, onOpen: (Long) -> Unit) {
     var showSim by rememberSaveable { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(12.dp))
+        ScreenTitle("Historial", "Sesiones registradas")
+        Spacer(Modifier.height(12.dp))
+        Segmented(listOf("Reales", "Simuladas"), if (showSim) 1 else 0, { showSim = it == 1 })
         Spacer(Modifier.height(16.dp))
-        Text("Historial", style = MaterialTheme.typography.headlineSmall, color = Tg.Text)
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth().background(Tg.Surface, RoundedCornerShape(10.dp)).padding(4.dp)) {
-            Segment("Reales", !showSim, Modifier.weight(1f)) { showSim = false }
-            Segment("Simuladas", showSim, Modifier.weight(1f)) { showSim = true }
-        }
-        Spacer(Modifier.height(12.dp))
 
         val all = sessions
         if (all == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Tg.Teal) }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Tg.Silver) }
             return@Column
         }
         val shown = all.filter { it.simulated == showSim } // el DAO ya ordena por startedAt DESC
@@ -121,54 +130,42 @@ private fun SessionList(repo: HistoryRepository, onOpen: (Long) -> Unit) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     if (showSim) "No hay sesiones simuladas." else "Aún no hay sesiones reales.\nInicie el monitoreo para registrar una.",
-                    color = Tg.TextSecondary, style = MaterialTheme.typography.bodyLarge,
+                    color = Tg.TextSecondary, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
                 )
             }
             return@Column
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(shown, key = { it.id }) { s -> SessionCard(s) { onOpen(s.id) } }
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
 
+/** Distintivo naranja de sesion o lectura simulada. */
 @Composable
-private fun Segment(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    Box(
-        modifier
-            .background(if (selected) Tg.Teal else Color.Transparent, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = if (selected) Tg.Background else Tg.TextSecondary, fontWeight = FontWeight.SemiBold)
-    }
-}
+internal fun SimBadge() = SimTag()
 
 @Composable
-internal fun SimBadge() {
-    Text(
-        "SIMULADOR",
-        color = Tg.Background, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp,
-        modifier = Modifier.background(Tg.Yellow, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp),
-    )
-}
-
-@Composable
-private fun SessionCard(s: SessionEntity, onClick: () -> Unit) {
-    Surface(color = Tg.Surface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Column(Modifier.padding(14.dp)) {
+private fun SessionCard(s: SessionEntity, onClick: (() -> Unit)?) {
+    Box(Modifier.fillMaxWidth().glass().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)) {
+        Column(Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(fmt(s.startedAt, dateFmt), color = Tg.Text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 if (s.simulated) SimBadge()
+                if (onClick != null) {
+                    Spacer(Modifier.width(6.dp))
+                    LineIcon(TgIcon.CHEVRON, color = Tg.TextSecondary, size = 20.dp)
+                }
             }
             Text(
                 if (s.endedAt == null) "En curso" else "Duración " + duration(s.endedAt - s.startedAt),
                 color = if (s.endedAt == null) Tg.Teal else Tg.TextSecondary,
                 style = MaterialTheme.typography.bodyMedium.merge(Tg.Tabular),
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
+            RowDivider()
+            Spacer(Modifier.height(12.dp))
             Row {
                 Stat("Máx", temp(s.maxCoolantC), tempColor(s.maxCoolantC), Modifier.weight(1f))
                 Stat("Prom", temp(s.avgCoolantC), Tg.Text, Modifier.weight(1f))
@@ -189,8 +186,8 @@ private fun SessionCard(s: SessionEntity, onClick: () -> Unit) {
 @Composable
 private fun Stat(label: String, value: String, color: Color, modifier: Modifier) {
     Column(modifier) {
-        Text(label, color = Tg.TextSecondary, style = MaterialTheme.typography.labelSmall)
-        Text(value, color = color, style = MaterialTheme.typography.titleMedium.merge(Tg.Tabular), fontWeight = FontWeight.SemiBold)
+        Text(label.uppercase(), color = Tg.TextSecondary, style = LabelCaps.copy(fontSize = 10.sp))
+        Text(value, color = color, style = NumberMedium.copy(fontSize = 19.sp))
     }
 }
 
@@ -248,22 +245,29 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Spacer(Modifier.height(8.dp))
-            TextButton(onClick = onBack) { Text("Volver al historial", color = Tg.Teal) }
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onBack).heightIn(min = 48.dp).padding(end = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LineIcon(TgIcon.BACK, color = Tg.Text, size = 24.dp)
+                Spacer(Modifier.width(4.dp))
+                Text("Volver al historial", color = Tg.Text, style = MaterialTheme.typography.titleMedium)
+            }
         }
         if (s == null) {
             item { Text("Cargando sesión...", color = Tg.TextSecondary) }
             return@LazyColumn
         }
-        item { SessionCard(s) {} }
+        item { SessionCard(s, null) }
         item {
             val d = detail
-            Surface(color = Tg.Surface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Text("Refrigerante en la sesión", color = Tg.Text, style = MaterialTheme.typography.titleMedium)
+            Box(Modifier.fillMaxWidth().glass()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("REFRIGERANTE EN LA SESIÓN", color = Tg.TextSecondary, style = LabelCaps)
                     Spacer(Modifier.height(8.dp))
                     when {
                         d == null -> Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = Tg.Teal)
+                            CircularProgressIndicator(color = Tg.Silver)
                         }
                         d.samples.none { it.coolantC != null } -> Text("Sin lecturas de refrigerante en esta sesión.", color = Tg.TextSecondary)
                         else -> {
@@ -296,14 +300,14 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
                             busy = false
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Tg.Teal, contentColor = Tg.Background),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).height(52.dp),
                 ) { Text("Compartir CSV") }
                 OutlinedButton(
                     enabled = !busy,
                     onClick = { saveLauncher.launch(HistoryRepository.csvFileName(s)) },
-                    modifier = Modifier.weight(1f),
-                ) { Text("Guardar CSV", color = Tg.Teal) }
+                    modifier = Modifier.weight(1f).height(52.dp),
+                    border = BorderStroke(1.dp, TgHairline),
+                ) { Text("Guardar CSV", color = Tg.Text) }
             }
         }
         val d = detail
@@ -363,7 +367,7 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
 
 @Composable
 private fun SectionTitle(text: String) {
-    Text(text, color = Tg.Text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 4.dp))
+    Text(text.uppercase(), color = Tg.TextSecondary, style = LabelCaps, modifier = Modifier.padding(top = 8.dp, start = 6.dp))
 }
 
 private fun eventColor(type: String): Color? = when (type) {

@@ -13,8 +13,33 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import com.thermoguard.obd.ui.components.RowDivider
+import com.thermoguard.obd.ui.components.ScreenTitle
+import com.thermoguard.obd.ui.components.Segmented
+import com.thermoguard.obd.ui.components.SimTag
+import com.thermoguard.obd.ui.theme.LineIcon
+import com.thermoguard.obd.ui.theme.TgBackground
+import com.thermoguard.obd.ui.theme.TgCrimsonBright
+import com.thermoguard.obd.ui.theme.TgHairline
+import com.thermoguard.obd.ui.theme.TgIcon
+import com.thermoguard.obd.ui.theme.TgSilver
+import com.thermoguard.obd.ui.theme.glass
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,7 +53,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,7 +84,6 @@ import com.thermoguard.obd.ui.dashboard.connectionStatus
 import com.thermoguard.obd.ui.theme.LabelCaps
 import com.thermoguard.obd.ui.theme.TgBlue
 import com.thermoguard.obd.ui.theme.TgOrange
-import com.thermoguard.obd.ui.theme.TgOutline
 import com.thermoguard.obd.ui.theme.TgSurfaceHigh
 import com.thermoguard.obd.ui.theme.TgTeal
 import com.thermoguard.obd.ui.theme.TgText
@@ -107,9 +130,10 @@ fun ConnectionScreen(vm: DashboardViewModel, onStarted: () -> Unit) {
     val chosen = devices.firstOrNull { it.address == (selected ?: settings.lastDeviceAddress) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        ScreenTitle("Conexión", "Adaptador OBD-II y simulador")
         StatusCard(state, onStop = vm::stop)
 
         SectionCard("Adaptador ELM327 por Bluetooth") {
@@ -137,7 +161,8 @@ fun ConnectionScreen(vm: DashboardViewModel, onStarted: () -> Unit) {
                 devices.isEmpty() -> SecondaryText("No hay dispositivos emparejados. Sigue las instrucciones de abajo para vincular el ELM327.")
                 else -> {
                     SecondaryText("Dispositivos emparejados")
-                    devices.forEach { d ->
+                    devices.forEachIndexed { i, d ->
+                        if (i > 0) RowDivider()
                         DeviceRow(d, selected = d == chosen, lastUsed = d.address == settings.lastDeviceAddress) { selected = d.address }
                     }
                 }
@@ -146,7 +171,7 @@ fun ConnectionScreen(vm: DashboardViewModel, onStarted: () -> Unit) {
                 onClick = { chosen?.let { d -> gate { vm.connectReal(d.address, d.name); onStarted() } } },
                 enabled = chosen != null && btPerm && btOn,
                 modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text(chosen?.let { "Conectar a ${it.name ?: it.address}" } ?: "Elige un dispositivo", style = MaterialTheme.typography.titleMedium) }
+            ) { Text(chosen?.let { "Conectar a ${it.name ?: it.address}" } ?: "Elige un dispositivo", style = MaterialTheme.typography.titleMedium, maxLines = 1) }
         }
 
         PairingHelp()
@@ -160,15 +185,22 @@ fun ConnectionScreen(vm: DashboardViewModel, onStarted: () -> Unit) {
 private fun StatusCard(state: MonitorState, onStop: () -> Unit) {
     SectionCard("Estado") {
         val (text, color) = connectionStatus(state)
-        StatusChip(text, color)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatusChip(text, color)
+            if (state.simulated) SimTag()
+        }
         if (state.running) {
             Text(
                 (if (state.simulated) "Simulador: ${state.scenario?.label.orEmpty()}" else state.deviceName ?: state.deviceAddress.orEmpty()),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleLarge, color = TgText,
             )
             SecondaryText(state.phase.label + if (state.phaseDetail.isNotBlank()) ": ${state.phaseDetail}" else "")
             if (state.phase == ConnectionPhase.RECONNECTING) SecondaryText("Intento de reconexión ${state.reconnectAttempt}")
-            OutlinedButton(onStop, Modifier.fillMaxWidth()) { Text("Desconectar y detener") }
+            OutlinedButton(onStop, Modifier.fillMaxWidth().height(52.dp), border = BorderStroke(1.dp, TgHairline)) {
+                LineIcon(TgIcon.STOP, color = TgText, size = 18.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Desconectar y detener", color = TgText)
+            }
         } else {
             SecondaryText("Sin monitorización. Elige el adaptador o un escenario del simulador.")
         }
@@ -178,18 +210,26 @@ private fun StatusCard(state: MonitorState, onStop: () -> Unit) {
 @Composable
 private fun DeviceRow(d: Paired, selected: Boolean, lastUsed: Boolean, onClick: () -> Unit) {
     val obd = OBD_NAME.containsMatchIn(d.name.orEmpty())
-    Surface(
-        color = if (selected) TgTeal.copy(alpha = 0.12f) else TgSurfaceHigh,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, if (selected) TgTeal else TgOutline),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    val bg by animateColorAsState(if (selected) TgSurfaceHigh else Color.Transparent, tween(220), label = "devBg")
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(16.dp)).background(bg)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick).padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.padding(12.dp)) {
+        // Linea carmesi de seleccion, como en las listas del sistema de cabina.
+        Box(Modifier.width(3.dp).height(36.dp).background(if (selected) TgCrimsonBright else Color.Transparent, RoundedCornerShape(2.dp)))
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.size(40.dp).background(TgSurfaceHigh, CircleShape), contentAlignment = Alignment.Center) {
+            LineIcon(TgIcon.SIGNAL, color = if (obd) TgSilver else TgTextSecondary, size = 20.dp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
             Text(d.name ?: "Sin nombre", style = MaterialTheme.typography.titleMedium, color = if (obd) TgText else TgTextSecondary, fontWeight = if (obd) FontWeight.SemiBold else null)
             Text(d.address, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = TgTextSecondary)
             val tags = listOfNotNull("Último usado".takeIf { lastUsed }, "Posible adaptador OBD".takeIf { obd })
-            if (tags.isNotEmpty()) Text(tags.joinToString("  ·  "), style = MaterialTheme.typography.labelSmall, color = TgTeal)
+            if (tags.isNotEmpty()) Text(tags.joinToString("  ·  ").uppercase(), style = LabelCaps, color = TgTeal)
         }
+        if (selected) LineIcon(TgIcon.CHECK, color = TgText, size = 22.dp)
     }
 }
 
@@ -197,12 +237,20 @@ private fun DeviceRow(d: Paired, selected: Boolean, lastUsed: Boolean, onClick: 
 private fun PairingHelp() {
     SectionCard("Cómo vincular el ELM327") {
         listOf(
-            "1. Conecta el adaptador al puerto OBD-II (bajo el tablero, lado del conductor).",
-            "2. Pon el contacto del vehículo en ON (o el motor encendido).",
-            "3. En Ajustes de Android > Bluetooth, vincula el adaptador (suele llamarse OBDII, ELM327, V-LINK o Vgate).",
-            "4. Si pide PIN, el usual es 1234 o 0000.",
-            "5. Vuelve aquí, elige el adaptador y toca Conectar.",
-        ).forEach { SecondaryText(it) }
+            "Conecta el adaptador al puerto OBD-II (bajo el tablero, lado del conductor).",
+            "Pon el contacto del vehículo en ON (o el motor encendido).",
+            "En Ajustes de Android > Bluetooth, vincula el adaptador (suele llamarse OBDII, ELM327, V-LINK o Vgate).",
+            "Si pide PIN, el usual es 1234 o 0000.",
+            "Vuelve aquí, elige el adaptador y toca Conectar.",
+        ).forEachIndexed { i, text ->
+            Row(verticalAlignment = Alignment.Top) {
+                Box(Modifier.size(26.dp).border(1.dp, TgHairline, CircleShape), contentAlignment = Alignment.Center) {
+                    Text("${i + 1}", style = MaterialTheme.typography.labelMedium, color = TgSilver)
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(text, color = TgTextSecondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 3.dp))
+            }
+        }
     }
 }
 
@@ -211,43 +259,45 @@ private val SCALES = listOf(1, 5, 10, 30)
 @Composable
 private fun SimulatorSection(scale: Int, onScale: (Int) -> Unit, onStart: (SimScenario) -> Unit) {
     var scenario by rememberSaveable { mutableStateOf(SimScenario.NORMAL_WARMUP) }
-    Surface(color = TgOrange.copy(alpha = 0.08f), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, TgOrange.copy(alpha = 0.6f))) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("MODO SIMULADOR (DATOS FICTICIOS)", style = LabelCaps, color = TgOrange)
+    val shape = RoundedCornerShape(24.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("MODO SIMULADOR (DATOS FICTICIOS)", style = LabelCaps, color = TgOrange, modifier = Modifier.weight(1f))
+            SimTag()
+        }
+        Column(
+            Modifier.fillMaxWidth().glass(shape, tint = TgOrange.copy(alpha = 0.06f)).border(1.dp, TgOrange.copy(alpha = 0.5f), shape).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             SecondaryText("Sirve para probar alertas y pantallas sin el vehículo. Ningún dato del simulador proviene del motor.")
-            Text("Velocidad del tiempo", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SCALES.forEach { s -> Segment("${s}x", s == scale, Modifier.weight(1f)) { onScale(s) } }
-            }
-            SimScenario.entries.forEach { s ->
-                Surface(
-                    color = if (s == scenario) TgOrange.copy(alpha = 0.16f) else TgSurfaceHigh,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (s == scenario) TgOrange else TgOutline),
-                    modifier = Modifier.fillMaxWidth().clickable { scenario = s },
+            Text("Velocidad del tiempo", style = MaterialTheme.typography.titleSmall, color = TgText)
+            Segmented(SCALES.map { "${it}x" }, SCALES.indexOf(scale), { onScale(SCALES[it]) }, accent = TgOrange)
+            SimScenario.entries.forEachIndexed { i, s ->
+                if (i > 0) RowDivider()
+                val on = s == scenario
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(14.dp))
+                        .selectable(on, role = Role.RadioButton) { scenario = s }.padding(vertical = 8.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(s.label, style = MaterialTheme.typography.titleSmall)
+                    Box(Modifier.size(22.dp).border(1.5.dp, if (on) TgOrange else TgHairline, CircleShape), contentAlignment = Alignment.Center) {
+                        if (on) Box(Modifier.size(11.dp).background(TgOrange, CircleShape))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(s.label, style = MaterialTheme.typography.titleSmall, color = if (on) TgText else TgSilver)
                         Text(s.description, style = MaterialTheme.typography.bodySmall, color = TgTextSecondary)
                     }
                 }
             }
-            OutlinedButton({ onStart(scenario) }, Modifier.fillMaxWidth().height(56.dp)) {
-                Text("Iniciar simulación: ${scenario.label}", color = TgOrange)
+            Button(
+                { onStart(scenario) }, Modifier.fillMaxWidth().height(56.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = TgOrange, contentColor = TgBackground),
+            ) {
+                LineIcon(TgIcon.PLAY, color = TgBackground, size = 18.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Iniciar simulación: ${scenario.label}", fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
-        }
-    }
-}
-
-@Composable
-private fun Segment(text: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    Surface(
-        color = if (selected) TgOrange else TgSurfaceHigh,
-        shape = RoundedCornerShape(8.dp),
-        modifier = modifier.height(40.dp).clickable(onClick = onClick),
-    ) {
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            Text(text, color = if (selected) MaterialTheme.colorScheme.background else TgText, style = MaterialTheme.typography.labelLarge)
         }
     }
 }

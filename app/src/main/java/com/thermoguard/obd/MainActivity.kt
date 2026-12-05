@@ -11,19 +11,43 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import com.thermoguard.obd.ui.theme.LineIcon
+import com.thermoguard.obd.ui.theme.TgCrimsonBright
+import com.thermoguard.obd.ui.theme.TgIcon
+import com.thermoguard.obd.ui.theme.TgText
+import com.thermoguard.obd.ui.theme.TgTextSecondary
+import com.thermoguard.obd.ui.theme.ThermoGuardLogo
+import com.thermoguard.obd.ui.theme.glass
+import com.thermoguard.obd.ui.theme.tgCanvas
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,7 +79,6 @@ import com.thermoguard.obd.ui.diagnostics.DiagnosticsScreen
 import com.thermoguard.obd.service.MonitoringService
 import com.thermoguard.obd.ui.history.HistoryScreen
 import com.thermoguard.obd.ui.settings.SettingsScreen
-import com.thermoguard.obd.ui.theme.TgTeal
 import com.thermoguard.obd.ui.theme.ThermoGuardTheme
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -64,7 +87,11 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Iconos claros en las barras del sistema: la app es siempre oscura.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         val prefs = AppPreferences(this)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -96,7 +123,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-enum class Tab(val label: String) { PANEL("Panel"), CONNECTION("Conexión"), HISTORY("Historial"), DIAGNOSTICS("Diagnóstico"), SETTINGS("Ajustes") }
+enum class Tab(val label: String, val icon: TgIcon) {
+    PANEL("Inicio", TgIcon.GAUGE),
+    CONNECTION("Conexión", TgIcon.LINK),
+    HISTORY("Historial", TgIcon.HISTORY),
+    DIAGNOSTICS("Diagnóstico", TgIcon.DIAG),
+    SETTINGS("Ajustes", TgIcon.SETTINGS),
+}
 
 @Composable
 fun AppScaffold() {
@@ -106,33 +139,84 @@ fun AppScaffold() {
 
     if (driving) {
         val state by vm.state.collectAsStateWithLifecycle()
+        val settings by vm.settings.collectAsStateWithLifecycle()
         BackHandler { driving = false }
-        DrivingModeScreen(state) { driving = false }
+        DrivingModeScreen(state, settings.thermal) { driving = false }
         return
     }
 
-    Scaffold(
-        bottomBar = {
-            NavigationBar {
-                Tab.entries.forEach { t ->
-                    NavigationBarItem(
-                        selected = tab == t,
-                        onClick = { tab = t },
-                        icon = { Box(Modifier.size(6.dp).background(if (tab == t) TgTeal else Color.Transparent, CircleShape)) },
-                        label = { Text(t.label, fontSize = 11.sp, maxLines = 1) },
-                    )
+    val content: @Composable (Modifier) -> Unit = { m ->
+        Crossfade(tab, m, animationSpec = tween(260), label = "tab") { t ->
+            Box(Modifier.fillMaxSize()) {
+                when (t) {
+                    Tab.PANEL -> DashboardScreen(vm, onOpenConnection = { tab = Tab.CONNECTION }, onDrivingMode = { driving = true })
+                    Tab.CONNECTION -> ConnectionScreen(vm, onStarted = { tab = Tab.PANEL })
+                    Tab.HISTORY -> HistoryScreen()
+                    Tab.DIAGNOSTICS -> DiagnosticsScreen()
+                    Tab.SETTINGS -> SettingsScreen(vm)
                 }
             }
-        },
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            when (tab) {
-                Tab.PANEL -> DashboardScreen(vm, onOpenConnection = { tab = Tab.CONNECTION }, onDrivingMode = { driving = true })
-                Tab.CONNECTION -> ConnectionScreen(vm, onStarted = { tab = Tab.PANEL })
-                Tab.HISTORY -> HistoryScreen()
-                Tab.DIAGNOSTICS -> DiagnosticsScreen()
-                Tab.SETTINGS -> SettingsScreen(vm)
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().tgCanvas()) {
+        if (maxWidth > maxHeight && maxWidth >= 600.dp) {
+            // Horizontal (soporte en el carro): riel de navegacion a la izquierda.
+            Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                NavRail(tab) { tab = it }
+                content(Modifier.weight(1f).fillMaxHeight())
             }
+        } else {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                content(Modifier.weight(1f).fillMaxWidth())
+                NavDock(tab) { tab = it }
+            }
+        }
+    }
+}
+
+/** Dock flotante oscuro con iconos de linea; el elegido lleva una linea carmesi. */
+@Composable
+private fun NavDock(selected: Tab, onSelect: (Tab) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).height(68.dp).glass(RoundedCornerShape(28.dp)).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Tab.entries.forEach { t -> NavItem(t, t == selected, Modifier.weight(1f).fillMaxHeight(), vertical = false) { onSelect(t) } }
+    }
+}
+
+@Composable
+private fun NavRail(selected: Tab, onSelect: (Tab) -> Unit) {
+    Column(
+        Modifier.fillMaxHeight().width(92.dp).padding(start = 8.dp, top = 8.dp, bottom = 8.dp).glass(RoundedCornerShape(28.dp)).padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ThermoGuardLogo(size = 28.dp)
+        Spacer(Modifier.height(6.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.SpaceEvenly) {
+            Tab.entries.forEach { t -> NavItem(t, t == selected, Modifier.width(84.dp).height(60.dp), vertical = true) { onSelect(t) } }
+        }
+    }
+}
+
+@Composable
+private fun NavItem(t: Tab, selected: Boolean, modifier: Modifier, vertical: Boolean, onClick: () -> Unit) {
+    val fg by animateColorAsState(if (selected) TgText else TgTextSecondary, tween(220), label = "navFg")
+    val bar by animateColorAsState(if (selected) TgCrimsonBright else Color.Transparent, tween(220), label = "navBar")
+    Box(
+        modifier.selectable(selected, role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Indicador: linea carmesi arriba en el dock, a la izquierda en el riel.
+        Box(
+            if (vertical) Modifier.align(Alignment.CenterStart).width(3.dp).height(26.dp).background(bar, RoundedCornerShape(2.dp))
+            else Modifier.align(Alignment.TopCenter).padding(top = 4.dp).width(26.dp).height(3.dp).background(bar, RoundedCornerShape(2.dp)),
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            LineIcon(t.icon, color = fg, size = 24.dp)
+            Spacer(Modifier.height(4.dp))
+            Text(t.label, color = fg, fontSize = 10.sp, maxLines = 1, letterSpacing = 0.3.sp)
         }
     }
 }

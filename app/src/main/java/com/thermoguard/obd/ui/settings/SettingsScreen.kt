@@ -5,7 +5,26 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.sp
+import com.thermoguard.obd.ui.components.NavRow
+import com.thermoguard.obd.ui.components.RowDivider
+import com.thermoguard.obd.ui.components.ScreenTitle
+import com.thermoguard.obd.ui.theme.TgHairline
+import com.thermoguard.obd.ui.theme.TgIcon
+import com.thermoguard.obd.ui.theme.TgSurfaceHigh
+import com.thermoguard.obd.ui.theme.TgText
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,7 +33,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -60,18 +78,23 @@ fun SettingsScreen(vm: DashboardViewModel) {
     val s by vm.settings.collectAsStateWithLifecycle()
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        ScreenTitle("Ajustes", "Configuración del monitor")
         ThresholdsCard(s.thermal) { c -> vm.updatePrefs { setThermal(c) } }
 
         SectionCard("Alertas") {
             SwitchRow("Sonido", s.soundEnabled) { v -> vm.updatePrefs { setSound(v) } }
+            RowDivider()
             SwitchRow("Vibración", s.vibrationEnabled) { v -> vm.updatePrefs { setVibration(v) } }
+            RowDivider()
             SwitchRow("Voz", s.ttsEnabled) { v -> vm.updatePrefs { setTts(v) } }
+            RowDivider()
             Stepper("Repetir advertencias cada", s.warningCooldownSec.toDouble(), "s", 15.0, 15.0..600.0) { v ->
                 vm.updatePrefs { setCooldown(v.toInt()) }
             }
+            RowDivider()
             AlertTests()
         }
 
@@ -102,15 +125,22 @@ private fun ThresholdsCard(saved: ThermalConfig, onSave: (ThermalConfig) -> Unit
         Text("Umbrales preventivos configurables, no son especificaciones oficiales de Mazda.", color = TgTextSecondary, style = MaterialTheme.typography.bodySmall)
         val r = 40.0..130.0
         Stepper("Rango de referencia desde", draft.stableFromC, "°C", 1.0, r) { edit(draft.copy(stableFromC = it)) }
+        RowDivider()
         Stepper("Temperatura elevada desde", draft.elevatedFromC, "°C", 1.0, r) { edit(draft.copy(elevatedFromC = it)) }
+        RowDivider()
         Stepper("Advertencia desde", draft.warningFromC, "°C", 1.0, r) { edit(draft.copy(warningFromC = it)) }
+        RowDivider()
         Stepper("Crítica desde", draft.criticalFromC, "°C", 1.0, r) { edit(draft.copy(criticalFromC = it)) }
+        RowDivider()
         Stepper("Histéresis", draft.hysteresisC, "°C", 0.5, 0.5..5.0, decimals = 1) { edit(draft.copy(hysteresisC = it)) }
+        RowDivider()
         Stepper("Subida rápida: tasa", draft.rapidRiseRateCPerMin, "°C/min", 0.5, 0.5..10.0, decimals = 1) { edit(draft.copy(rapidRiseRateCPerMin = it)) }
+        RowDivider()
         Stepper("Subida rápida: desde", draft.rapidRiseMinTempC, "°C", 1.0, r) { edit(draft.copy(rapidRiseMinTempC = it)) }
+        RowDivider()
         Stepper("Anomalía en ralentí desde", draft.idleAnomalyTempC, "°C", 1.0, r) { edit(draft.copy(idleAnomalyTempC = it)) }
         if (error != null) Text(error, color = TgRed, style = MaterialTheme.typography.bodyMedium)
-        OutlinedButton({ draft = ThermalConfig(); onSave(ThermalConfig()) }, Modifier.fillMaxWidth()) { Text("Restaurar valores") }
+        OutlinedButton({ draft = ThermalConfig(); onSave(ThermalConfig()) }, Modifier.fillMaxWidth().height(52.dp), border = BorderStroke(1.dp, TgHairline)) { Text("Restaurar valores", color = TgText) }
     }
 }
 
@@ -124,14 +154,24 @@ private fun Stepper(
     decimals: Int = 0,
     onChange: (Double) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = TgTextSecondary)
-            Text("%.${decimals}f %s".format(value, unit), style = NumberMedium)
+            Text("%.${decimals}f %s".format(value, unit), style = NumberMedium.copy(fontSize = 24.sp), color = TgText)
         }
-        OutlinedButton({ onChange((value - step).coerceIn(range)) }, Modifier.size(48.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("−") }
-        OutlinedButton({ onChange((value + step).coerceIn(range)) }, Modifier.padding(start = 8.dp).size(48.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("+") }
+        RoundStep("−", "Bajar $label") { onChange((value - step).coerceIn(range)) }
+        Spacer(Modifier.width(10.dp))
+        RoundStep("+", "Subir $label") { onChange((value + step).coerceIn(range)) }
     }
+}
+
+@Composable
+private fun RoundStep(symbol: String, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(48.dp).clip(CircleShape).background(TgSurfaceHigh).border(1.dp, TgHairline, CircleShape)
+            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text(symbol, style = MaterialTheme.typography.titleLarge, color = TgText) }
 }
 
 @Composable
@@ -139,11 +179,12 @@ private fun AlertTests() {
     val context = LocalContext.current
     val notifier = remember { AlertNotifier(context.applicationContext) }
     DisposableEffect(notifier) { onDispose { notifier.release() } }
+    val border = BorderStroke(1.dp, TgHairline)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(notifier::testSound, Modifier.weight(1f)) { Text("Probar sonido", maxLines = 1) }
-        OutlinedButton(notifier::testVibration, Modifier.weight(1f)) { Text("Probar vibración", maxLines = 1) }
+        OutlinedButton(notifier::testSound, Modifier.weight(1f).height(48.dp), border = border) { Text("Probar sonido", maxLines = 1, color = TgText) }
+        OutlinedButton(notifier::testVibration, Modifier.weight(1f).height(48.dp), border = border) { Text("Probar vibración", maxLines = 1, color = TgText) }
     }
-    OutlinedButton(notifier::testVoice, Modifier.fillMaxWidth()) { Text("Probar voz") }
+    OutlinedButton(notifier::testVoice, Modifier.fillMaxWidth().height(48.dp), border = border) { Text("Probar voz", color = TgText) }
 }
 
 @Composable
@@ -157,12 +198,14 @@ private fun BatteryCard(context: Context) {
         SecondaryText("Para que Android no detenga la monitorización con la pantalla apagada:")
         SecondaryText("1. Ajustes > Aplicaciones > ThermoGuard OBD > Batería > Sin restricciones.")
         SecondaryText("2. Ajustes > Batería > Límites de uso en segundo plano: quita ThermoGuard de Aplicaciones en suspensión y de Aplicaciones en suspensión profunda.")
-        Button({ open(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }, Modifier.fillMaxWidth()) {
-            Text("Abrir ajustes de la app")
+        RowDivider()
+        NavRow("Abrir ajustes de la app", "Batería > Sin restricciones", TgIcon.SETTINGS) {
+            open(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
         }
         if (!ignoring) {
-            OutlinedButton({ open(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }, Modifier.fillMaxWidth()) {
-                Text("Optimización de batería")
+            RowDivider()
+            NavRow("Optimización de batería", "ThermoGuard aún está optimizada", TgIcon.VOLT) {
+                open(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         }
         WarningCard(
