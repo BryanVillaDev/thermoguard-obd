@@ -156,6 +156,7 @@ private fun Banners(state: MonitorState, vm: DashboardViewModel) {
 private fun SecondaryBlock(state: MonitorState, settings: AppSettings, vm: DashboardViewModel, onDrivingMode: () -> Unit) {
     SectionCard("Últimos 5 minutos") { ThermalChart(state.chart, state.now, settings.thermal) }
     DataAge(state.thermal)
+    FanCycleCard(state.fan, state.simulated)
     Button(onDrivingMode, Modifier.fillMaxWidth().height(60.dp)) {
         LineIcon(TgIcon.DRIVE, color = TgBackground, size = 22.dp)
         Spacer(Modifier.width(10.dp))

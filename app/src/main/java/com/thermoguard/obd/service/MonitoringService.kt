@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.thermoguard.obd.alerts.AlertNotifier
 import com.thermoguard.obd.alerts.Notifications
 import com.thermoguard.obd.core.alerts.AlertLevel
+import com.thermoguard.obd.core.alerts.AlertMessages
 import com.thermoguard.obd.core.alerts.AlertPolicy
 import com.thermoguard.obd.core.alerts.AlertReason
 import com.thermoguard.obd.core.bluetooth.BluetoothObdTransport
@@ -31,6 +32,7 @@ import com.thermoguard.obd.core.telemetry.DataQuality
 import com.thermoguard.obd.core.telemetry.PollingScheduler
 import com.thermoguard.obd.core.telemetry.Sample
 import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
+import com.thermoguard.obd.core.thermal.FanCycleDetector
 import com.thermoguard.obd.core.thermal.ThermalAnalysisEngine
 import com.thermoguard.obd.data.database.SampleEntity
 import com.thermoguard.obd.data.database.ThermoGuardDatabase
@@ -64,6 +66,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import kotlin.coroutines.coroutineContext
+import kotlin.math.roundToInt
 
 /**
  * Dueno de la conexion, el sondeo, el motor termico, las alertas, el registro y el overlay.
@@ -81,6 +84,7 @@ class MonitoringService : Service() {
 
     private val engine = ThermalAnalysisEngine()
     private val policy = AlertPolicy()
+    private var fan = FanCycleDetector()
     private var recorder: SessionRecorder? = null
     private var monitorJob: Job? = null
     private var tickerJob: Job? = null
@@ -161,6 +165,8 @@ class MonitoringService : Service() {
             engine.config = settings.thermal
             engine.reset()
             policy.reset()
+            // Lo aprendido solo viene de sesiones reales; el simulador arranca de cero y no guarda.
+            fan = if (source is Source.Sim) FanCycleDetector(simulated = true) else FanCycleDetector(storedPeaks = prefs.fanPeaks())
             lastAlertLevel = AlertLevel.NONE
             lastReason = AlertReason.NONE
             acquireWakeLock()
@@ -292,7 +298,7 @@ class MonitoringService : Service() {
             }
             snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
             when (m) {
-                Metric.COOLANT -> engine.onCoolant(v, ts)
+                Metric.COOLANT -> { engine.onCoolant(v, ts); onFanSample(v, ts, snapshot) }
                 Metric.SPEED, Metric.RPM -> engine.onVehicleContext(snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts), ts)
                 else -> {}
             }
@@ -311,6 +317,22 @@ class MonitoringService : Service() {
                     reconnectAttempt = 0, nextRetryAt = null)
             }
             if (m == Metric.COOLANT) publish(ts)
+        }
+    }
+
+    /** Alimenta el detector de ciclos del electroventilador y registra sus eventos. */
+    private fun onFanSample(coolantC: Double?, ts: Long, snapshot: TelemetrySnapshot) {
+        val before = fan.status
+        val after = fan.onSample(ts, coolantC, snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts))
+        val cycle = after.lastCycle
+        if (after.cycles > before.cycles && cycle != null) {
+            event("FAN_CYCLE", "Ciclo inferido del electroventilador: pico ${cycle.peakC.roundToInt()} °C, " +
+                "baja a ${cycle.troughC.roundToInt()} °C en ${cycle.dropSec.roundToInt()} s", cycle.peakC)
+            fan.peaksToStore()?.let { peaks -> scope.launch { prefs.setFanPeaks(peaks) } }
+        }
+        if (after.suspectedFanMiss && !before.suspectedFanMiss) {
+            event("FAN_MISSED", AlertMessages.FAN_MISSED + " (línea base ${after.baselineC.roundToInt()} °C" +
+                (if (after.baselineLearned) ", aprendida)" else ", por defecto)"), coolantC)
         }
     }
 
@@ -340,7 +362,8 @@ class MonitoringService : Service() {
 
     private fun publish(now: Long) {
         val status = engine.status
-        val decision = policy.evaluate(status, now)
+        val fanStatus = fan.tick(now)
+        val decision = policy.evaluate(status, now, fanStatus.suspectedFanMiss)
         val state = MonitorRepository.state.value
         notifier.handle(decision, state.simulated, settings)
 
@@ -363,7 +386,7 @@ class MonitoringService : Service() {
                 (s.chart + ChartPoint(now, status.currentC, status.smoothedC ?: status.currentC, s.telemetry.fresh(Metric.SPEED, now)))
                     .dropWhile { now - it.t > CHART_WINDOW_MS }
             } else s.chart
-            s.copy(thermal = status, alert = decision, chart = chart, now = now)
+            s.copy(thermal = status, alert = decision, chart = chart, now = now, fan = fanStatus)
         }
         val fresh = MonitorRepository.state.value
         overlay.update(fresh)

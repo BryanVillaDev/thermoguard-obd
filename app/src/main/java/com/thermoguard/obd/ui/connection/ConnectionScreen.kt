@@ -175,6 +175,7 @@ fun ConnectionScreen(vm: DashboardViewModel, onStarted: () -> Unit) {
         }
 
         PairingHelp()
+        AutoStartCard()
         SimulatorSection(settings.simTimeScale, onScale = { s -> vm.updatePrefs { setSimTimeScale(s) } }) { scenario ->
             gate { vm.startSimulation(scenario); onStarted() }
         }

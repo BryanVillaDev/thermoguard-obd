@@ -174,6 +174,13 @@ class AppPreferences(private val context: Context) {
         if (at != null) it[AK.disconnectedAt] = at else it.remove(AK.disconnectedAt)
     }
     // ---- Fin inicio automatico ----
+    // --- Ciclos del electroventilador: picos aprendidos, solo de sesiones reales ---
+    private val fanPeaksKey = stringPreferencesKey("fan_peaks")
+
+    suspend fun fanPeaks(): List<Double> =
+        context.dataStore.data.first()[fanPeaksKey]?.split(',')?.mapNotNull { it.toDoubleOrNull() }.orEmpty()
+
+    suspend fun setFanPeaks(peaks: List<Double>) = context.dataStore.edit { it[fanPeaksKey] = peaks.joinToString(",") }
 }
 
 // ---- Inicio automatico (rama auto-start) ----

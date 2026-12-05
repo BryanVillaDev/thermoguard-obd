@@ -11,4 +11,6 @@ enum class SimScenario(val label: String, val description: String) {
     SECONDARY_UNSUPPORTED("Sensores secundarios no soportados", "Sin voltaje ECU, admision ni aceite"),
     RAPID_RISE("Incremento rápido", "Motor caliente que sube a mas de 3 °C/min"),
     SUDDEN_CRITICAL("Crítico repentino", "Lectura critica de golpe desde 94 °C"),
+    FAN_CYCLING_OK("Electroventilador normal", "Ralentí detenido, ciclos de 95 a 100 °C cada 2,5 min (tiempo real, ignora la escala)"),
+    FAN_FAILURE("Electroventilador sin arrancar", "Tres ciclos normales y luego sube sin bajar hasta 112 °C (tiempo real, ignora la escala)"),
 }
