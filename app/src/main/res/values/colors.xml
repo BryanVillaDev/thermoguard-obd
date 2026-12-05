@@ -1,0 +1,6 @@
+<resources>
+    <color name="tg_background">#090D14</color>
+    <color name="tg_surface">#151C26</color>
+    <color name="tg_teal">#32D9AB</color>
+    <color name="tg_red">#EF4444</color>
+</resources>

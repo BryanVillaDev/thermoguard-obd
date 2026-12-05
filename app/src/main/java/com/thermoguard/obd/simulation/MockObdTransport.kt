@@ -1,0 +1,133 @@
+package com.thermoguard.obd.simulation
+
+import com.thermoguard.obd.core.obd.ObdTransport
+import kotlinx.coroutines.delay
+import java.io.IOException
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlin.random.Random
+
+/**
+ * Emula el flujo de bytes de un ELM327 sobre el [SimulatedVehicle]. Siempre responde sin
+ * espacios (como tras ATS0); el eco se emula hasta ATE0. Se crea uno por intento de conexion.
+ */
+class MockObdTransport(private val vehicle: SimulatedVehicle) : ObdTransport {
+
+    override val isSimulated = true
+
+    private class Chunk(var waitMs: Long, val bytes: ByteArray)
+
+    private val pending = ArrayDeque<Chunk>()
+    private val rnd = Random(vehicle.scenario.ordinal + 17)
+    @Volatile private var opened = false
+    private var echo = true
+    private var searched = false
+    private var replies = 0
+
+    override suspend fun open() {
+        if (vehicle.isLinkDown) throw IOException("Simulated Bluetooth link down")
+        opened = true
+    }
+
+    override suspend fun write(data: ByteArray) {
+        checkLink()
+        val cmd = String(data, Charsets.US_ASCII).trim().uppercase().replace(" ", "")
+        val (text, latency) = respond(cmd)
+        val full = ((if (echo && cmd.isNotEmpty()) "$cmd\r" else "") + text + "\r\r>").toByteArray(Charsets.US_ASCII)
+        // Una de cada dos respuestas llega en dos trozos, como por Bluetooth real.
+        if (replies++ % 2 == 1 && full.size > 4) {
+            val cut = full.size / 2
+            pending.addLast(Chunk(latency, full.copyOfRange(0, cut)))
+            pending.addLast(Chunk(10, full.copyOfRange(cut, full.size)))
+        } else {
+            pending.addLast(Chunk(latency, full))
+        }
+    }
+
+    override suspend fun read(timeoutMs: Long): ByteArray {
+        checkLink()
+        val head = pending.firstOrNull()
+        if (head == null || head.waitMs > timeoutMs) {
+            delay(timeoutMs)
+            head?.let { it.waitMs -= timeoutMs }
+            checkLink()
+            return ByteArray(0)
+        }
+        delay(head.waitMs)
+        pending.removeFirst()
+        checkLink()
+        return head.bytes
+    }
+
+    override fun close() {
+        opened = false
+        pending.clear()
+    }
+
+    private fun checkLink() {
+        if (!opened) throw IOException("Simulated transport closed")
+        if (vehicle.isLinkDown) throw IOException("Simulated Bluetooth link down")
+    }
+
+    /** Texto de respuesta (sin el prompt) y latencia en ms. */
+    private fun respond(cmd: String): Pair<String, Long> {
+        val latency = rnd.nextLong(30, 121)
+        return when {
+            cmd.isEmpty() -> "" to latency
+            cmd == "ATZ" -> { echo = true; searched = false; "\r\rELM327 v1.5" to 600L }
+            cmd == "ATI" -> "ELM327 v1.5" to latency
+            cmd == "ATE0" -> { echo = false; "OK" to latency }
+            cmd == "ATE1" -> { echo = true; "OK" to latency }
+            cmd == "ATSP0" -> { searched = false; "OK" to latency }
+            cmd in setOf("ATL0", "ATL1", "ATS0", "ATS1", "ATH0", "ATH1") -> "OK" to latency
+            cmd == "ATRV" -> String.format(Locale.US, "%.1fV", vehicle.adapterVoltage) to latency
+            cmd == "ATDPN" -> "A6" to latency
+            cmd == "03" -> ecuOr(if (vehicle.storedDtcs.isEmpty()) "4300" else "43" + hex(vehicle.storedDtcs.size) + vehicle.storedDtcs.joinToString("") { dtcHex(it) }) to latency
+            cmd == "07" -> ecuOr("4700") to latency
+            cmd.length == 4 && cmd.startsWith("01") && cmd.substring(2).toIntOrNull(16) != null -> {
+                // La primera consulta tras ATSP0 hace la busqueda de protocolo.
+                val prefix = if (searched) "" else "SEARCHING...\r"
+                val wait = if (searched) latency else 800L
+                searched = true
+                prefix + ecuOr(mode01(cmd.substring(2).toInt(16))) to wait
+            }
+            else -> "?" to latency
+        }
+    }
+
+    private fun ecuOr(answer: String): String = if (vehicle.ecuResponds) answer else "UNABLE TO CONNECT"
+
+    private fun mode01(pid: Int): String {
+        val supported = vehicle.supportedPids
+        if (pid % 0x20 == 0) {
+            if (pid != 0 && pid !in supported) return "NO DATA"
+            var bits = 0L
+            for (p in supported) if (p in pid + 1..pid + 32) bits = bits or (1L shl (32 - (p - pid)))
+            return "41" + hex(pid) + "%08X".format(bits)
+        }
+        if (pid !in supported) return "NO DATA"
+        val data = when (pid) {
+            0x05 -> vehicle.coolantC?.let { temp(it) }
+            0x0F -> vehicle.intakeC?.let { temp(it) }
+            0x5C -> vehicle.oilC?.let { temp(it) }
+            0x0C -> vehicle.rpm?.let { word(it * 4) }
+            0x0D -> vehicle.speedKmh?.let { hex(it.roundToInt().coerceIn(0, 255)) }
+            0x04 -> vehicle.engineLoadPct?.let { hex((it * 255 / 100).roundToInt().coerceIn(0, 255)) }
+            0x42 -> vehicle.ecuVoltage?.let { word(it * 1000) }
+            else -> null
+        } ?: return "NO DATA"
+        return "41" + hex(pid) + data
+    }
+
+    private fun temp(c: Double) = hex((c + 40).roundToInt().coerceIn(0, 255))
+
+    private fun word(v: Double): String = "%04X".format(v.roundToInt().coerceIn(0, 0xFFFF))
+
+    private fun hex(b: Int) = "%02X".format(b)
+
+    /** "P0217" -> "0217": inverso de DtcDecoder.decode. */
+    private fun dtcHex(code: String): String {
+        val a = ("PCBU".indexOf(code[0]) shl 6) or (code[1].digitToInt() shl 4) or code[2].digitToInt(16)
+        return hex(a) + code.substring(3)
+    }
+}

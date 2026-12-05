@@ -1,0 +1,143 @@
+package com.thermoguard.obd.core.obd
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.IOException
+
+/**
+ * Cliente ELM327 estrictamente de lectura. Un solo comando a la vez (Mutex): envia, espera el
+ * prompt '>' y devuelve la respuesta interpretada. Si un comando vence, se resincroniza antes
+ * del siguiente para no mezclar respuestas tardias.
+ */
+class Elm327Client(
+    private val transport: ObdTransport,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val mutex = Mutex()
+    private var needsResync = false
+
+    /** Latencia media (EMA) de los comandos de modo 01, para adaptar el sondeo. */
+    @Volatile var avgLatencyMs: Double = 150.0
+        private set
+
+    var isCan: Boolean = true
+        private set
+
+    /** Lectura cruda (incluye RX parcial) de los ultimos comandos, para diagnostico. */
+    @Volatile var lastRaw: String = ""
+        private set
+
+    @Throws(IOException::class)
+    suspend fun command(cmd: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ElmResponse = mutex.withLock {
+        require(isReadOnly(cmd)) { "Comando no permitido (solo lectura): $cmd" }
+        if (needsResync) resync()
+        val start = clock()
+        transport.write((cmd + "\r").toByteArray(Charsets.US_ASCII))
+        val raw = readUntilPrompt(timeoutMs)
+        if (raw == null) {
+            needsResync = true
+            return ElmResponse.Error(ElmError.TIMEOUT, lastRaw)
+        }
+        lastRaw = raw
+        if (cmd.startsWith("01")) {
+            val elapsed = (clock() - start).toDouble()
+            avgLatencyMs = avgLatencyMs * 0.8 + elapsed * 0.2
+        }
+        Elm327Parser.parse(raw, cmd)
+    }
+
+    /**
+     * Secuencia de inicializacion. Devuelve true si la ECU respondio a 0100.
+     * ATZ puede tardar (reinicio del adaptador), por eso su timeout es mayor.
+     */
+    @Throws(IOException::class)
+    suspend fun initialize(): InitResult {
+        mutex.withLock { drain(300) }
+        command("ATZ", 4000)
+        command("ATE0")
+        command("ATL0")
+        command("ATS0")
+        command("ATH0")
+        command("ATSP0")
+        // La primera consulta tras ATSP0 dispara la busqueda de protocolo: puede tardar varios segundos.
+        val r = command("0100", 10_000)
+        val proto = command("ATDPN")
+        if (proto is ElmResponse.Ok) {
+            val p = proto.lines.first().uppercase().removePrefix("A")
+            isCan = p.firstOrNull() in listOf('6', '7', '8', '9')
+        }
+        return if (r is ElmResponse.Ok && Elm327Parser.payload(r.lines, 1, 0) != null) {
+            InitResult(ecuResponded = true, firstBitmap = r)
+        } else {
+            InitResult(ecuResponded = false, error = (r as? ElmResponse.Error)?.error)
+        }
+    }
+
+    /** Detecta PIDs soportados siguiendo la cadena de bitmaps 0100, 0120, ... solo si estan soportados. */
+    @Throws(IOException::class)
+    suspend fun detectSupportedPids(first: ElmResponse? = null): Set<Int> {
+        val supported = mutableSetOf<Int>()
+        for (base in SupportedPids.bitmapPids) {
+            if (base != 0 && base !in supported) break
+            val r = if (base == 0 && first != null) first else command("01%02X".format(base), 3000)
+            if (r !is ElmResponse.Ok) break
+            Elm327Parser.allPayloads(r.lines, 1, base).forEach { supported += SupportedPids.fromBitmap(base, it) }
+        }
+        return supported
+    }
+
+    private suspend fun readUntilPrompt(timeoutMs: Long): String? {
+        val sb = StringBuilder()
+        val deadline = clock() + timeoutMs
+        while (true) {
+            val remaining = deadline - clock()
+            if (remaining <= 0) {
+                lastRaw = sb.toString()
+                return null
+            }
+            val chunk = transport.read(minOf(remaining, 200))
+            if (chunk.isNotEmpty()) {
+                // Algunos clones mandan bytes nulos: se ignoran.
+                sb.append(String(chunk, Charsets.US_ASCII).replace("\u0000", ""))
+                val p = sb.indexOf(">")
+                if (p >= 0) return sb.substring(0, p)
+            }
+        }
+    }
+
+    /** Tras un timeout: descarta lo pendiente y fuerza un prompt nuevo. */
+    private suspend fun resync() {
+        if (drain(400)) { needsResync = false; return }
+        transport.write("\r".toByteArray(Charsets.US_ASCII))
+        needsResync = !drain(1500)
+    }
+
+    /** Lee y descarta hasta ver '>' o vencer. Devuelve true si vio el prompt. */
+    private suspend fun drain(timeoutMs: Long): Boolean {
+        val deadline = clock() + timeoutMs
+        var seenPrompt = false
+        while (clock() < deadline) {
+            val chunk = transport.read(minOf(100, deadline - clock()).coerceAtLeast(1))
+            if (chunk.isEmpty()) { if (seenPrompt) return true; continue }
+            if (String(chunk, Charsets.US_ASCII).contains('>')) seenPrompt = true
+        }
+        return seenPrompt
+    }
+
+    companion object {
+        const val DEFAULT_TIMEOUT_MS = 2000L
+
+        /** Lista blanca: configuracion AT de lectura y modos 01, 03 y 07. Nada de 04 (borrar) ni actuadores. */
+        fun isReadOnly(cmd: String): Boolean {
+            val c = cmd.trim().uppercase().replace(" ", "")
+            return c in setOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0", "ATRV", "ATDPN", "ATI") ||
+                (c.startsWith("01") && c.length == 4) || c == "03" || c == "07"
+        }
+    }
+}
+
+data class InitResult(
+    val ecuResponded: Boolean,
+    val firstBitmap: ElmResponse? = null,
+    val error: ElmError? = null,
+)

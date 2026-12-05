@@ -1,0 +1,111 @@
+# ThermoGuard OBD
+
+Monitor de temperatura del refrigerante para Android, nativo (Kotlin + Jetpack Compose), que lee un adaptador **ELM327 Bluetooth** y avisa de comportamientos térmicos anormales antes de que aparezca el testigo del tablero.
+
+Nació para un **Mazda 3 2013 (BL, MZR 2.0, automático)** que se sobrecalentó detenido en un trancón, con sospecha de falla intermitente del electroventilador o de su módulo. Sirve para cualquier vehículo con OBD-II.
+
+> **Aviso importante.** ThermoGuard es una herramienta de monitorización complementaria. **No certifica que el vehículo sea seguro para conducir**, no reemplaza los indicadores del vehículo ni el diagnóstico de un mecánico. Los umbrales son preventivos y configurables, **no son especificaciones oficiales del fabricante**. La app es **estrictamente de lectura**: no borra códigos, no ejecuta actuadores y no modifica la ECU.
+
+## Qué hace
+
+- Conexión real a ELM327 por Bluetooth Classic SPP (UUID `00001101-0000-1000-8000-00805F9B34FB`) con dispositivos ya emparejados, reconexión automática con backoff exponencial (1, 2, 4, 8, 16, 30 s) y diferencia entre "Bluetooth conectado" y "ECU respondiendo".
+- Inicialización `ATZ, ATE0, ATL0, ATS0, ATH0, ATSP0, 0100`, un comando a la vez esperando el prompt `>`, con timeouts, resincronización, manejo de eco, `SEARCHING...`, `NO DATA`, `STOPPED`, `UNABLE TO CONNECT`, `CAN ERROR`, `?` y respuestas parciales.
+- Detección de PIDs soportados por bitmaps (`0100`, `0120`, `0140`... solo si están soportados).
+- Telemetría: refrigerante (`0105`, prioridad máxima, cada 0,5 a 1 s), RPM (`010C`), velocidad (`010D`), carga (`0104`), voltaje ECU (`0142`), admisión (`010F`), aceite (`015C`, opcional) y `ATRV` como **voltaje del adaptador** (no de la ECU). El sondeo se adapta a la latencia real del adaptador y nunca inventa valores: `NO DATA` nunca se convierte en 0 °C.
+- Motor de análisis térmico (`ThermalAnalysisEngine`): actual, máxima, mínima, promedio, tendencia por regresión lineal (ventana de 45 s), tiempo sobre umbrales, diferencia ralentí vs movimiento, edad del dato, estados `WARMING_UP, STABLE, ELEVATED, WARNING, CRITICAL, SENSOR_UNAVAILABLE, CONNECTION_LOST`, histéresis de 2 °C, alerta crítica inmediata con la lectura cruda (el suavizado es solo para la gráfica), alerta por subida rápida y patrón sospechoso en ralentí.
+- Alertas desde el Foreground Service (no dependen de que la app esté visible): sonido en canal de alarma, vibración, notificación de prioridad alta, alarma repetitiva y voz (TextToSpeech offline si hay motor instalado) en estado crítico, alerta de pérdida de monitorización (dato desactualizado a los 5 s, pérdida a los 10 s). Cooldown con escalada inmediata y botón para reconocer la alarma sin borrar el estado visual.
+- Overlay flotante sobre Google Maps o Waze (`TYPE_APPLICATION_OVERLAY`), no enfocable, no táctil en modo conducción, arrastrable en modo configuración, con posición guardada.
+- Historial de viajes en Room (muestra cada 2 s), gráfica temperatura vs tiempo, detección de calentamientos durante detenciones y exportación CSV (Sharesheet o "Guardar como").
+- Lectura de códigos DTC almacenados (modo 03) y pendientes (modo 07) con descripciones locales de los códigos de refrigeración (P0115 a P0119, P0128, P0217, P0480, P0481, P0483).
+- Simulador con 10 escenarios y aceleración de tiempo, marcado en panel, overlay, notificaciones e historial. Nunca se activa solo cuando falla el Bluetooth.
+
+## Lo que OBD-II genérico no puede decir
+
+No es posible conocer por OBD-II genérico las RPM reales del electroventilador, la presión ni el nivel del aceite ni el nivel del refrigerante. La app no los muestra ni los estima. Tampoco diagnostica que el electroventilador esté dañado: solo señala patrones compatibles con un problema de refrigeración.
+
+## Instalación
+
+1. Descarga `app-debug.apk` desde la pestaña **Actions** del repositorio (artefacto `thermoguard-obd-debug-apk`) o compílalo (abajo).
+2. En el teléfono permite "Instalar apps desconocidas" para el navegador o el gestor de archivos que uses.
+3. Abre el APK e instala.
+
+### Compilar
+
+Requisitos: JDK 17 y Android SDK (plataforma 35).
+
+```bash
+./gradlew assembleDebug
+./gradlew testDebugUnitTest
+```
+
+El APK queda en `app/build/outputs/apk/debug/app-debug.apk`.
+
+Para un APK release firmado crea `keystore.properties` en la raíz (no se versiona) con `storeFile`, `storePassword`, `keyAlias` y `keyPassword`, y ejecuta `./gradlew assembleRelease`. Sin ese archivo el release queda sin firmar.
+
+## Emparejar el ELM327
+
+1. Conecta el adaptador al puerto OBD-II (en el Mazda 3 BL está bajo el tablero, a la izquierda de la columna de dirección).
+2. Pon el contacto en ON o arranca el motor.
+3. En Android: **Ajustes > Conexiones > Bluetooth**, busca el adaptador (suele llamarse `OBDII`, `OBD2`, `V-LINK` o `ELM327`) y vincúlalo. El PIN suele ser `1234` o `0000`.
+4. En ThermoGuard abre **Conexión**, concede el permiso de Bluetooth, elige el adaptador y pulsa **Conectar**.
+
+Solo se admiten adaptadores **Bluetooth Classic (SPP)**. Los adaptadores BLE (Bluetooth Low Energy) no aparecen como dispositivos SPP y no son compatibles con esta versión.
+
+## Permisos
+
+| Permiso | Para qué |
+|---|---|
+| `BLUETOOTH_CONNECT` (Android 12+), `BLUETOOTH` y `BLUETOOTH_ADMIN` (hasta Android 11) | Conectarse al ELM327 ya emparejado. No se hace descubrimiento, por eso no se pide `BLUETOOTH_SCAN`. |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | Seguir monitorizando con la app minimizada, con Waze o Maps abiertos o con la pantalla bloqueada. |
+| `CHANGE_NETWORK_STATE` | Permiso normal que Android exige para el tipo de servicio `connectedDevice` cuando se usa el simulador sin Bluetooth. |
+| `POST_NOTIFICATIONS` (Android 13+) | Notificación persistente y alertas. |
+| `SYSTEM_ALERT_WINDOW` | Overlay flotante sobre otras apps. Si se revoca, la monitorización sigue por servicio y notificaciones. |
+| `WAKE_LOCK` | Mantener el sondeo con la pantalla apagada mientras se monitoriza; se libera al detener. |
+| `VIBRATE` | Vibración de alertas. |
+
+## Batería en Samsung (importante)
+
+One UI puede suspender apps en segundo plano. Para que el monitor no se detenga:
+
+1. **Ajustes > Aplicaciones > ThermoGuard OBD > Batería > Sin restricciones.**
+2. **Ajustes > Batería > Límites de uso en segundo plano**: quita ThermoGuard de "Aplicaciones en suspensión" y "Aplicaciones en suspensión profunda", y agrégala a "Aplicaciones que nunca se suspenden".
+3. No cierres la app desde "Cerrar todo" de recientes mientras conduces.
+
+Aun así, Android puede detener la app (cierre forzado, ahorro extremo de batería, reinicio del sistema). La monitorización **no está garantizada de forma permanente**.
+
+## Uso
+
+- **Panel**: medidor semicircular, temperatura actual, estado, máxima de la sesión, tendencia, RPM, velocidad, voltaje, carga, gráfica de 5 minutos, edad del dato y botón del overlay.
+- **Modo conducción**: solo temperatura, estado y tendencia en grande. No requiere interacción con el vehículo en movimiento.
+- **Overlay**: actívalo desde el panel. Para moverlo, activa "Modo configuración" en Ajustes, arrástralo y vuelve a modo conducción (no táctil).
+- **Ajustes**: umbrales, sonido, vibración, voz, botones de prueba, pantalla encendida e instrucciones de batería.
+- **CSV**: en Historial, abre un viaje y usa "Compartir CSV" o "Guardar CSV". Columnas: `timestamp, coolant_temp_c, rpm, speed_kmh, engine_load_pct, voltage_v, thermal_trend_c_min, thermal_state, data_quality`.
+
+## Arquitectura
+
+Un solo módulo, MVVM con repositorios, sin Hilt.
+
+```
+app/src/main/java/com/thermoguard/obd/
+  core/bluetooth   BluetoothObdTransport (SPP)
+  core/obd         ObdTransport, Elm327Client, Elm327Parser, PidDecoder, SupportedPids, DtcDecoder
+  core/telemetry   Sample, TelemetrySnapshot, PollingScheduler
+  core/thermal     ThermalAnalysisEngine, ThermalConfig
+  core/alerts      AlertPolicy (cooldown, escalada, reconocimiento)
+  alerts           AlertNotifier (sonido, vibración, voz), Notifications
+  data             Room (sesiones, muestras, eventos), DataStore, repositorios, CSV
+  service          MonitoringService (Foreground Service, dueño de todo el monitoreo)
+  overlay          FloatingTemperatureOverlay
+  simulation       SimulatedVehicle, MockObdTransport
+  ui               dashboard, connection, history, diagnostics, settings, theme
+```
+
+El servicio es el dueño de la conexión, el sondeo, el motor térmico, las alertas, el registro y el overlay. La Activity solo observa un `StateFlow`.
+
+## Estado de las pruebas
+
+Las pruebas unitarias cubren el parsing ELM327, la decodificación de PIDs, los bitmaps de PIDs soportados, la tendencia, los estados térmicos, la histéresis, la escalada de alertas, los datos obsoletos, el backoff de reconexión y la priorización del sondeo. El flujo completo se probó con el simulador. **La conexión con un vehículo real no ha sido verificada todavía**: repórtala en un issue si la pruebas.
+
+## Licencia
+
+MIT. Ver [LICENSE](LICENSE).

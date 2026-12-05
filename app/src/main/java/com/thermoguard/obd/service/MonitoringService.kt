@@ -1,0 +1,508 @@
+package com.thermoguard.obd.service
+
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.thermoguard.obd.alerts.AlertNotifier
+import com.thermoguard.obd.alerts.Notifications
+import com.thermoguard.obd.core.alerts.AlertLevel
+import com.thermoguard.obd.core.alerts.AlertPolicy
+import com.thermoguard.obd.core.alerts.AlertReason
+import com.thermoguard.obd.core.bluetooth.BluetoothObdTransport
+import com.thermoguard.obd.core.obd.DtcDecoder
+import com.thermoguard.obd.core.obd.Elm327Client
+import com.thermoguard.obd.core.obd.ElmError
+import com.thermoguard.obd.core.obd.ElmResponse
+import com.thermoguard.obd.core.obd.Metric
+import com.thermoguard.obd.core.obd.ObdTransport
+import com.thermoguard.obd.core.obd.PidDecoder
+import com.thermoguard.obd.core.obd.ReconnectBackoff
+import com.thermoguard.obd.core.telemetry.Availability
+import com.thermoguard.obd.core.telemetry.DataQuality
+import com.thermoguard.obd.core.telemetry.PollingScheduler
+import com.thermoguard.obd.core.telemetry.Sample
+import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
+import com.thermoguard.obd.core.thermal.ThermalAnalysisEngine
+import com.thermoguard.obd.data.database.SampleEntity
+import com.thermoguard.obd.data.database.ThermoGuardDatabase
+import com.thermoguard.obd.data.preferences.AppPreferences
+import com.thermoguard.obd.data.preferences.AppSettings
+import com.thermoguard.obd.data.repository.ChartPoint
+import com.thermoguard.obd.data.repository.ConnectionPhase
+import com.thermoguard.obd.data.repository.DtcReport
+import com.thermoguard.obd.data.repository.MonitorRepository
+import com.thermoguard.obd.data.repository.MonitorState
+import com.thermoguard.obd.data.repository.SessionRecorder
+import com.thermoguard.obd.overlay.FloatingTemperatureOverlay
+import com.thermoguard.obd.simulation.MockObdTransport
+import com.thermoguard.obd.simulation.SimScenario
+import com.thermoguard.obd.simulation.SimulatedVehicle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Dueno de la conexion, el sondeo, el motor termico, las alertas, el registro y el overlay.
+ * La UI solo observa [MonitorRepository] y le manda intents.
+ */
+class MonitoringService : Service() {
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+
+    private lateinit var prefs: AppPreferences
+    private lateinit var notifier: AlertNotifier
+    private lateinit var overlay: FloatingTemperatureOverlay
+    private var settings = AppSettings()
+
+    private val engine = ThermalAnalysisEngine()
+    private val policy = AlertPolicy()
+    private var recorder: SessionRecorder? = null
+    private var monitorJob: Job? = null
+    private var tickerJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var client: Elm327Client? = null
+    private var dtcRequested = false
+    private var lastAlertLevel = AlertLevel.NONE
+    private var lastReason = AlertReason.NONE
+    private var lastNotificationKey = ""
+    private var lastSampleAt = 0L
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = AppPreferences(this)
+        Notifications.createChannels(this)
+        notifier = AlertNotifier(this)
+        overlay = FloatingTemperatureOverlay(this, prefs, scope)
+        prefs.settings.onEach { s ->
+            settings = s
+            engine.config = s.thermal
+            policy.config = s.thermal
+            policy.cooldownMs = s.warningCooldownSec * 1000L
+            if (MonitorRepository.state.value.running) syncOverlay()
+        }.launchIn(scope)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Primero a primer plano: Android exige startForeground poco despues de startForegroundService.
+        goForeground()
+        when (intent?.action) {
+            ACTION_START_REAL -> {
+                val address = intent.getStringExtra(EXTRA_ADDRESS) ?: return START_NOT_STICKY
+                startMonitoring(Source.Real(address, intent.getStringExtra(EXTRA_NAME)))
+            }
+            ACTION_START_SIM -> {
+                val scenario = SimScenario.valueOf(intent.getStringExtra(EXTRA_SCENARIO) ?: SimScenario.NORMAL_WARMUP.name)
+                startMonitoring(Source.Sim(scenario))
+            }
+            ACTION_STOP -> scope.launch { stopMonitoring() }
+            ACTION_ACK -> scope.launch {
+                policy.acknowledge(System.currentTimeMillis())
+                notifier.handle(policy.current, MonitorRepository.state.value.simulated, settings)
+                MonitorRepository.update { it.copy(alert = policy.current) }
+            }
+            ACTION_READ_DTC -> scope.launch {
+                if (client != null && MonitorRepository.state.value.ecuOnline) {
+                    dtcRequested = true
+                    MonitorRepository.update { it.copy(dtcInProgress = true) }
+                } else {
+                    MonitorRepository.update {
+                        it.copy(dtc = DtcReport(System.currentTimeMillis(), emptyList(), emptyList(), "Sin comunicacion con la ECU"))
+                    }
+                }
+            }
+            ACTION_SYNC_OVERLAY -> scope.launch { syncOverlay() }
+            else -> if (!MonitorRepository.state.value.running) { stopSelf(); return START_NOT_STICKY }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun goForeground() {
+        val n = Notifications.ongoing(this, MonitorRepository.state.value)
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        ServiceCompat.startForeground(this, Notifications.ONGOING_ID, n, type)
+    }
+
+    private sealed interface Source {
+        data class Real(val address: String, val name: String?) : Source
+        data class Sim(val scenario: SimScenario) : Source
+    }
+
+    private fun startMonitoring(source: Source) {
+        scope.launch {
+            stopMonitoring(stopService = false)
+            settings = prefs.current()
+            engine.config = settings.thermal
+            engine.reset()
+            policy.reset()
+            lastAlertLevel = AlertLevel.NONE
+            lastReason = AlertReason.NONE
+            acquireWakeLock()
+
+            val now = System.currentTimeMillis()
+            val simulated = source is Source.Sim
+            val rec = SessionRecorder(ThermoGuardDatabase.get(this@MonitoringService).sessions(), CoroutineScope(SupervisorJob() + Dispatchers.IO))
+            recorder = rec
+            val sessionId = rec.start(
+                startedAt = now,
+                simulated = simulated,
+                scenario = (source as? Source.Sim)?.scenario?.name,
+                deviceName = (source as? Source.Real)?.name,
+            )
+            MonitorRepository.update {
+                MonitorState(
+                    running = true,
+                    simulated = simulated,
+                    scenario = (source as? Source.Sim)?.scenario,
+                    deviceName = (source as? Source.Real)?.name ?: (source as? Source.Sim)?.let { "Simulador" },
+                    deviceAddress = (source as? Source.Real)?.address,
+                    phase = ConnectionPhase.CONNECTING,
+                    sessionId = sessionId,
+                    sessionStartedAt = now,
+                    now = now,
+                )
+            }
+            syncOverlay()
+
+            val vehicle = (source as? Source.Sim)?.let { SimulatedVehicle(it.scenario, settings.simTimeScale.toDouble()) }
+            val factory: () -> ObdTransport = when (source) {
+                is Source.Real -> { { BluetoothObdTransport(this@MonitoringService, source.address) } }
+                is Source.Sim -> { { MockObdTransport(vehicle!!) } }
+            }
+            tickerJob = scope.launch { tickerLoop() }
+            monitorJob = scope.launch { connectionLoop(factory) }
+        }
+    }
+
+    /** Conecta, inicializa, sondea; si algo cae, reintenta con backoff exponencial (1 s a 30 s). */
+    private suspend fun connectionLoop(factory: () -> ObdTransport) {
+        var attempt = 0
+        var everConnected = false
+        while (coroutineContext.isActive) {
+            val transport = factory()
+            try {
+                setPhase(ConnectionPhase.CONNECTING, if (attempt > 0) "Intento ${attempt + 1}" else "")
+                transport.open()
+                if (everConnected) event("RECONNECT", "Enlace restablecido")
+                everConnected = true
+                attempt = 0
+                engine.onConnectionChanged(true, System.currentTimeMillis())
+                setPhase(ConnectionPhase.INITIALIZING, "")
+                val c = Elm327Client(transport)
+                client = c
+                var init = c.initialize()
+                while (!init.ecuResponded) {
+                    setPhase(ConnectionPhase.ECU_NO_RESPONSE, describe(init.error))
+                    delay(3000)
+                    val r = c.command("0100", 8000)
+                    if (r is ElmResponse.Ok) init = init.copy(ecuResponded = true, firstBitmap = r)
+                    else init = init.copy(error = (r as ElmResponse.Error).error)
+                }
+                val supported = c.detectSupportedPids(init.firstBitmap)
+                MonitorRepository.update { it.copy(supportedPids = supported) }
+                setPhase(ConnectionPhase.ECU_ONLINE, "")
+                pollLoop(c, supported)
+            } catch (e: IOException) {
+                // Desconexion fisica o fallo de socket: se reintenta.
+            } catch (e: SecurityException) {
+                setPhase(ConnectionPhase.ERROR, "Falta el permiso de Bluetooth")
+            } finally {
+                client = null
+                transport.close()
+            }
+            if (!coroutineContext.isActive) break
+            val now = System.currentTimeMillis()
+            engine.onConnectionChanged(false, now)
+            if (everConnected) event("DISCONNECT", "Conexion con el adaptador perdida")
+            attempt++
+            val wait = ReconnectBackoff.delayFor(attempt)
+            MonitorRepository.update {
+                it.copy(phase = ConnectionPhase.RECONNECTING, reconnectAttempt = attempt, nextRetryAt = now + wait,
+                    phaseDetail = "Reintento en ${wait / 1000} s")
+            }
+            delay(wait)
+        }
+    }
+
+    private suspend fun pollLoop(c: Elm327Client, supported: Set<Int>) {
+        val metrics = Metric.entries.filter {
+            when (it) {
+                Metric.COOLANT -> true // siempre se intenta: si no responde, queda sin dato (nunca 0).
+                Metric.ADAPTER_VOLTAGE -> true
+                else -> it.pid in supported
+            }
+        }
+        val scheduler = PollingScheduler(metrics)
+        var busErrors = 0
+        var snapshot = TelemetrySnapshot(
+            Metric.entries.filter { it !in metrics }.associateWith {
+                Sample(it, null, System.currentTimeMillis(), DataQuality.NO_DATA, Availability.UNSUPPORTED)
+            }
+        )
+        while (coroutineContext.isActive) {
+            if (dtcRequested) { dtcRequested = false; readDtc(c) }
+            val now = System.currentTimeMillis()
+            val m = scheduler.next(now, c.avgLatencyMs)
+            if (m == null) { delay(scheduler.msUntilNext(now, c.avgLatencyMs).coerceAtLeast(20)); continue }
+            scheduler.markPolled(m, now)
+            val r = c.command(m.command, if (m == Metric.COOLANT) 1500 else 2000)
+            val ts = System.currentTimeMillis()
+            val v = PidDecoder.decodeResponse(m, r)
+            val quality = when {
+                v != null -> DataQuality.GOOD
+                r is ElmResponse.Error && r.error == ElmError.NO_DATA -> DataQuality.NO_DATA
+                else -> DataQuality.ERROR
+            }
+            val availability = when {
+                m == Metric.ADAPTER_VOLTAGE -> if (v != null) Availability.SUPPORTED else Availability.UNKNOWN
+                m.pid in supported -> Availability.SUPPORTED
+                else -> Availability.UNSUPPORTED
+            }
+            snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
+            when (m) {
+                Metric.COOLANT -> engine.onCoolant(v, ts)
+                Metric.SPEED, Metric.RPM -> engine.onVehicleContext(snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts), ts)
+                else -> {}
+            }
+
+            val busDown = r is ElmResponse.Error && r.error in setOf(ElmError.UNABLE_TO_CONNECT, ElmError.CAN_ERROR, ElmError.BUS_ERROR)
+            busErrors = if (busDown) busErrors + 1 else if (v != null) 0 else busErrors
+            val phase = if (busErrors >= 3) ConnectionPhase.ECU_NO_RESPONSE else ConnectionPhase.ECU_ONLINE
+            val snap = snapshot
+            MonitorRepository.update {
+                it.copy(telemetry = snap, phase = phase, phaseDetail = if (busDown) describe((r as ElmResponse.Error).error) else "",
+                    reconnectAttempt = 0, nextRetryAt = null)
+            }
+            if (m == Metric.COOLANT) publish(ts)
+        }
+    }
+
+    private suspend fun readDtc(c: Elm327Client) {
+        val stored = c.command("03", 5000)
+        val pending = c.command("07", 5000)
+        val err = listOf(stored, pending).filterIsInstance<ElmResponse.Error>().firstOrNull { it.error != ElmError.NO_DATA }
+        val report = DtcReport(
+            readAt = System.currentTimeMillis(),
+            stored = (stored as? ElmResponse.Ok)?.let { DtcDecoder.parse(it.lines, 0x03, c.isCan) }.orEmpty(),
+            pending = (pending as? ElmResponse.Ok)?.let { DtcDecoder.parse(it.lines, 0x07, c.isCan) }.orEmpty(),
+            error = err?.let { describe(it.error) },
+        )
+        MonitorRepository.update { it.copy(dtc = report, dtcInProgress = false) }
+    }
+
+    /** Cada segundo: edad del dato, estados de perdida, alertas, overlay, notificacion y registro. */
+    private suspend fun tickerLoop() {
+        while (coroutineContext.isActive) {
+            val now = System.currentTimeMillis()
+            engine.tick(now)
+            publish(now)
+            if (now - lastSampleAt >= 2000) { lastSampleAt = now; recordSample(now) }
+            delay(1000)
+        }
+    }
+
+    private fun publish(now: Long) {
+        val status = engine.status
+        val decision = policy.evaluate(status, now)
+        val state = MonitorRepository.state.value
+        notifier.handle(decision, state.simulated, settings)
+
+        if (decision.level > lastAlertLevel || (decision.reason != lastReason && decision.level >= AlertLevel.WARNING)) {
+            val type = when (decision.reason) {
+                AlertReason.CRITICAL_TEMP -> "CRITICAL"
+                AlertReason.WARNING_TEMP -> "WARNING"
+                AlertReason.IDLE_ANOMALY -> "IDLE_ANOMALY"
+                AlertReason.RAPID_RISE -> "RAPID_RISE"
+                AlertReason.MONITORING_LOST -> "MONITORING_LOST"
+                else -> null
+            }
+            if (type != null) event(type, decision.message, status.currentC)
+        }
+        lastAlertLevel = decision.level
+        lastReason = decision.reason
+
+        MonitorRepository.update { s ->
+            val chart = if (status.currentC != null && status.lastValidAt == now) {
+                (s.chart + ChartPoint(now, status.currentC, status.smoothedC ?: status.currentC, s.telemetry.fresh(Metric.SPEED, now)))
+                    .dropWhile { now - it.t > CHART_WINDOW_MS }
+            } else s.chart
+            s.copy(thermal = status, alert = decision, chart = chart, now = now)
+        }
+        val fresh = MonitorRepository.state.value
+        overlay.update(fresh)
+        val key = Notifications.contentKey(fresh)
+        if (key != lastNotificationKey) {
+            lastNotificationKey = key
+            getSystemService(NotificationManager::class.java).notify(Notifications.ONGOING_ID, Notifications.ongoing(this, fresh))
+        }
+    }
+
+    private fun recordSample(now: Long) {
+        val s = MonitorRepository.state.value
+        val id = s.sessionId ?: return
+        val t = s.telemetry
+        val status = s.thermal
+        recorder?.sample(
+            SampleEntity(
+                sessionId = id,
+                timestamp = now,
+                coolantC = if (!status.isStale) status.currentC else null,
+                rpm = t.fresh(Metric.RPM, now),
+                speedKmh = t.fresh(Metric.SPEED, now),
+                engineLoadPct = t.fresh(Metric.ENGINE_LOAD, now),
+                voltageV = t.fresh(Metric.ECU_VOLTAGE, now, 15_000) ?: t.fresh(Metric.ADAPTER_VOLTAGE, now, 15_000),
+                trendCPerMin = status.trendCPerMin,
+                thermalState = status.state.name,
+                dataQuality = when {
+                    status.lastValidAt == null -> "NO_DATA"
+                    status.isStale -> "STALE"
+                    else -> "GOOD"
+                },
+            )
+        )
+    }
+
+    private fun event(type: String, message: String, coolantC: Double? = null) {
+        val id = MonitorRepository.state.value.sessionId ?: return
+        recorder?.event(id, System.currentTimeMillis(), type, message, coolantC)
+    }
+
+    private fun setPhase(p: ConnectionPhase, detail: String) {
+        MonitorRepository.update { it.copy(phase = p, phaseDetail = detail, nextRetryAt = null) }
+    }
+
+    private fun describe(e: ElmError?): String = when (e) {
+        ElmError.NO_DATA -> "NO DATA: la ECU no respondio (¿contacto apagado?)"
+        ElmError.UNABLE_TO_CONNECT -> "UNABLE TO CONNECT: no se encontro protocolo (¿contacto apagado?)"
+        ElmError.CAN_ERROR -> "CAN ERROR: problema en el bus CAN"
+        ElmError.BUS_ERROR -> "Error de bus OBD"
+        ElmError.STOPPED -> "STOPPED: comando interrumpido"
+        ElmError.UNKNOWN_COMMAND -> "Comando no reconocido por el adaptador"
+        ElmError.BUFFER_FULL -> "Buffer del adaptador lleno"
+        ElmError.TIMEOUT -> "Sin respuesta del adaptador (timeout)"
+        ElmError.GENERIC_ERROR -> "Error del adaptador"
+        null -> ""
+    }
+
+    /** Muestra u oculta el overlay segun preferencia y permiso; si falta el permiso se informa. */
+    private fun syncOverlay() {
+        val running = MonitorRepository.state.value.running
+        if (settings.overlayEnabled && running) {
+            if (Settings.canDrawOverlays(this)) {
+                overlay.show(settings)
+                MonitorRepository.update { it.copy(overlayVisible = true, overlayPermissionMissing = false) }
+            } else {
+                overlay.hide()
+                MonitorRepository.update { it.copy(overlayVisible = false, overlayPermissionMissing = true) }
+            }
+        } else {
+            overlay.hide()
+            MonitorRepository.update { it.copy(overlayVisible = false, overlayPermissionMissing = false) }
+        }
+    }
+
+    private suspend fun stopMonitoring(stopService: Boolean = true) {
+        monitorJob?.cancelAndJoin()
+        tickerJob?.cancelAndJoin()
+        monitorJob = null
+        tickerJob = null
+        val s = MonitorRepository.state.value
+        val rec = recorder
+        recorder = null
+        if (rec != null && s.sessionId != null) {
+            withContext(NonCancellable + Dispatchers.IO) { rec.finish(s.sessionId, System.currentTimeMillis(), engine.status) }
+        }
+        notifier.stopAll()
+        overlay.hide()
+        releaseWakeLock()
+        MonitorRepository.update { MonitorState(dtc = it.dtc) }
+        if (stopService) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(PowerManager::class.java)
+        // Solo mientras se monitoriza; se libera al detener. Tope de 12 h por seguridad.
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ThermoGuard:monitor").apply {
+            setReferenceCounted(false)
+            acquire(12 * 60 * 60 * 1000L)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+    }
+
+    override fun onDestroy() {
+        notifier.stopAll()
+        notifier.release()
+        overlay.hide()
+        releaseWakeLock()
+        val s = MonitorRepository.state.value
+        recorder?.let { rec ->
+            s.sessionId?.let { id ->
+                // Cierre rapido de la sesion si el sistema destruye el servicio.
+                CoroutineScope(Dispatchers.IO).launch { rec.finish(id, System.currentTimeMillis(), engine.status) }
+            }
+        }
+        MonitorRepository.update { MonitorState(dtc = it.dtc) }
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_START_REAL = "com.thermoguard.obd.START_REAL"
+        const val ACTION_START_SIM = "com.thermoguard.obd.START_SIM"
+        const val ACTION_STOP = "com.thermoguard.obd.STOP"
+        const val ACTION_ACK = "com.thermoguard.obd.ACK"
+        const val ACTION_READ_DTC = "com.thermoguard.obd.READ_DTC"
+        const val ACTION_SYNC_OVERLAY = "com.thermoguard.obd.SYNC_OVERLAY"
+        const val EXTRA_ADDRESS = "address"
+        const val EXTRA_NAME = "name"
+        const val EXTRA_SCENARIO = "scenario"
+        private const val CHART_WINDOW_MS = 5 * 60 * 1000L
+
+        fun startReal(context: Context, address: String, name: String?) =
+            ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java)
+                .setAction(ACTION_START_REAL).putExtra(EXTRA_ADDRESS, address).putExtra(EXTRA_NAME, name))
+
+        fun startSimulation(context: Context, scenario: SimScenario) =
+            ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java)
+                .setAction(ACTION_START_SIM).putExtra(EXTRA_SCENARIO, scenario.name))
+
+        /** Acciones sobre un servicio ya en marcha. No arrancan monitorizacion por si solas. */
+        fun send(context: Context, action: String) {
+            if (!MonitorRepository.state.value.running) return
+            ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java).setAction(action))
+        }
+    }
+}

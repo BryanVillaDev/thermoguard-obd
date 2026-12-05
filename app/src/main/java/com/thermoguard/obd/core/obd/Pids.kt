@@ -1,0 +1,117 @@
+package com.thermoguard.obd.core.obd
+
+/** Metricas leidas. Solo modo 01 (lectura). Nunca se envian comandos de control. */
+enum class Metric(
+    val pid: Int,
+    val label: String,
+    val unit: String,
+    /** Intervalo base de sondeo en ms. */
+    val baseIntervalMs: Long,
+) {
+    COOLANT(0x05, "Refrigerante", "°C", 750),
+    RPM(0x0C, "RPM", "rpm", 1500),
+    SPEED(0x0D, "Velocidad", "km/h", 1500),
+    ENGINE_LOAD(0x04, "Carga motor", "%", 2000),
+    ECU_VOLTAGE(0x42, "Voltaje ECU", "V", 5000),
+    INTAKE_TEMP(0x0F, "Temp. admision", "°C", 8000),
+    OIL_TEMP(0x5C, "Temp. aceite", "°C", 8000),
+
+    /** Voltaje medido por el adaptador en su pin 16 (ATRV), no por la ECU. */
+    ADAPTER_VOLTAGE(-1, "Voltaje adaptador", "V", 5000);
+
+    val command: String get() = if (this == ADAPTER_VOLTAGE) "ATRV" else "01%02X".format(pid)
+}
+
+object PidDecoder {
+
+    /** Decodifica los bytes de datos (A, B, ...) de un PID de modo 01. Null si faltan bytes. */
+    fun decode(metric: Metric, d: IntArray): Double? {
+        fun need(n: Int) = d.size >= n
+        return when (metric) {
+            Metric.COOLANT, Metric.INTAKE_TEMP, Metric.OIL_TEMP -> if (need(1)) d[0] - 40.0 else null
+            Metric.RPM -> if (need(2)) (256.0 * d[0] + d[1]) / 4.0 else null
+            Metric.SPEED -> if (need(1)) d[0].toDouble() else null
+            Metric.ENGINE_LOAD -> if (need(1)) d[0] * 100.0 / 255.0 else null
+            Metric.ECU_VOLTAGE -> if (need(2)) (256.0 * d[0] + d[1]) / 1000.0 else null
+            Metric.ADAPTER_VOLTAGE -> null
+        }
+    }
+
+    /** Decodifica la respuesta completa de un PID. Null si no hay respuesta valida (nunca 0). */
+    fun decodeResponse(metric: Metric, response: ElmResponse): Double? {
+        if (response !is ElmResponse.Ok) return null
+        if (metric == Metric.ADAPTER_VOLTAGE) return parseAtrv(response.lines)
+        val payload = Elm327Parser.payload(response.lines, 0x01, metric.pid) ?: return null
+        return decode(metric, payload)
+    }
+
+    /** "12.6V" -> 12.6 */
+    fun parseAtrv(lines: List<String>): Double? =
+        lines.firstNotNullOfOrNull { Regex("""(\d{1,2}(?:\.\d+)?)\s*V""", RegexOption.IGNORE_CASE).find(it) }
+            ?.groupValues?.get(1)?.toDoubleOrNull()
+}
+
+object SupportedPids {
+
+    /** PIDs de bitmap: 0x00, 0x20, 0x40, ... 0xC0. */
+    val bitmapPids = (0x00..0xC0 step 0x20).toList()
+
+    /** Convierte 4 bytes de bitmap para la base [base] en el conjunto de PIDs soportados. */
+    fun fromBitmap(base: Int, bytes: IntArray): Set<Int> {
+        if (bytes.size < 4) return emptySet()
+        val out = mutableSetOf<Int>()
+        for (i in 0 until 32) {
+            val byte = bytes[i / 8]
+            if (byte and (0x80 shr (i % 8)) != 0) out += base + i + 1
+        }
+        return out
+    }
+}
+
+data class Dtc(val code: String, val pending: Boolean)
+
+object DtcDecoder {
+
+    /** 2 bytes -> "P0118". */
+    fun decode(a: Int, b: Int): String {
+        val letter = "PCBU"[(a shr 6) and 0x3]
+        return "%c%d%X%02X".format(letter, (a shr 4) and 0x3, a and 0xF, b)
+    }
+
+    /**
+     * Parsea la respuesta de modo 03/07. [isCan]: en CAN el primer byte tras 43/47 es el numero
+     * de codigos; en protocolos antiguos cada linea trae 3 pares, rellenos con 0000.
+     */
+    fun parse(lines: List<String>, mode: Int, isCan: Boolean): List<String> {
+        val resp = mode + 0x40
+        val data = Elm327Parser.dataLines(lines)
+        val codes = mutableListOf<String>()
+        if (isCan) {
+            // Las tramas multiples "0: 43 02 ..." "1: ..." se concatenan por ECU.
+            val bytes = data.mapNotNull { Elm327Parser.hexBytes(it) }.flatMap { it.toList() }
+            var i = 0
+            while (i < bytes.size) {
+                if (bytes[i] == resp && i + 1 < bytes.size) {
+                    val count = bytes[i + 1]
+                    var j = i + 2
+                    repeat(count) {
+                        if (j + 1 < bytes.size) codes += decode(bytes[j], bytes[j + 1])
+                        j += 2
+                    }
+                    i = j
+                } else i++
+            }
+        } else {
+            for (line in data) {
+                val bytes = Elm327Parser.hexBytes(line) ?: continue
+                if (bytes.isEmpty() || bytes[0] != resp) continue
+                var j = 1
+                while (j + 1 < bytes.size) {
+                    if (bytes[j] != 0 || bytes[j + 1] != 0) codes += decode(bytes[j], bytes[j + 1])
+                    j += 2
+                }
+            }
+        }
+        return codes.distinct()
+    }
+}

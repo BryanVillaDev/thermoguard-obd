@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.ThermoGuard" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/tg_background</item>
+        <item name="android:statusBarColor">@color/tg_background</item>
+        <item name="android:navigationBarColor">@color/tg_background</item>
+    </style>
+</resources>

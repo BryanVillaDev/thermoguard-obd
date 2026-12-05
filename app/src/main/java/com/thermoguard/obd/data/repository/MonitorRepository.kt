@@ -1,0 +1,67 @@
+package com.thermoguard.obd.data.repository
+
+import com.thermoguard.obd.core.alerts.AlertDecision
+import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
+import com.thermoguard.obd.core.thermal.ThermalStatus
+import com.thermoguard.obd.simulation.SimScenario
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+enum class ConnectionPhase(val label: String) {
+    IDLE("Detenido"),
+    CONNECTING("Conectando Bluetooth"),
+    INITIALIZING("Inicializando ELM327"),
+    ECU_ONLINE("ECU respondiendo"),
+    ECU_NO_RESPONSE("Adaptador conectado, ECU sin respuesta"),
+    RECONNECTING("Reconectando"),
+    ERROR("Error"),
+}
+
+/** Punto de la grafica de 5 minutos. [rawC] es la lectura real; [smoothC] solo para el trazo. */
+data class ChartPoint(val t: Long, val rawC: Double, val smoothC: Double, val speedKmh: Double?)
+
+data class DtcReport(
+    val readAt: Long,
+    val stored: List<String>,
+    val pending: List<String>,
+    val error: String? = null,
+)
+
+data class MonitorState(
+    val running: Boolean = false,
+    val simulated: Boolean = false,
+    val scenario: SimScenario? = null,
+    val deviceName: String? = null,
+    val deviceAddress: String? = null,
+    val phase: ConnectionPhase = ConnectionPhase.IDLE,
+    val phaseDetail: String = "",
+    val reconnectAttempt: Int = 0,
+    val nextRetryAt: Long? = null,
+    /** null = aun no detectados. */
+    val supportedPids: Set<Int>? = null,
+    val telemetry: TelemetrySnapshot = TelemetrySnapshot(),
+    val thermal: ThermalStatus = ThermalStatus(),
+    val alert: AlertDecision = AlertDecision(),
+    val chart: List<ChartPoint> = emptyList(),
+    val sessionId: Long? = null,
+    val sessionStartedAt: Long? = null,
+    val overlayVisible: Boolean = false,
+    /** El overlay se pidio pero falta el permiso (revocado o nunca concedido). */
+    val overlayPermissionMissing: Boolean = false,
+    val dtcInProgress: Boolean = false,
+    val dtc: DtcReport? = null,
+    val now: Long = 0,
+) {
+    val btConnected get() = phase == ConnectionPhase.INITIALIZING || phase == ConnectionPhase.ECU_ONLINE || phase == ConnectionPhase.ECU_NO_RESPONSE
+    val ecuOnline get() = phase == ConnectionPhase.ECU_ONLINE
+}
+
+/** Fuente unica de verdad entre el servicio (escribe) y la UI y el overlay (leen). */
+object MonitorRepository {
+    private val _state = MutableStateFlow(MonitorState())
+    val state: StateFlow<MonitorState> = _state.asStateFlow()
+
+    fun update(transform: (MonitorState) -> MonitorState) = _state.update(transform)
+}
