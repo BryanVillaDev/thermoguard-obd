@@ -24,6 +24,8 @@ class MockObdTransport(private val vehicle: SimulatedVehicle) : ObdTransport {
     private var searched = false
     private var replies = 0
     private var header = "7DF"
+    /** ATH1: las respuestas del laboratorio llevan cabecera CAN y PCI, como un ELM327 real. */
+    private var headers = false
 
     override suspend fun open() {
         if (vehicle.isLinkDown) throw IOException("Simulated Bluetooth link down")
@@ -75,15 +77,19 @@ class MockObdTransport(private val vehicle: SimulatedVehicle) : ObdTransport {
         val latency = rnd.nextLong(30, 121)
         return when {
             cmd.isEmpty() -> "" to latency
-            cmd == "ATZ" -> { echo = true; searched = false; header = "7DF"; "\r\rELM327 v1.5" to 600L }
+            cmd == "ATZ" -> { echo = true; searched = false; header = "7DF"; headers = false; "\r\rELM327 v1.5" to 600L }
             cmd == "ATI" -> "ELM327 v1.5" to latency
             cmd == "ATE0" -> { echo = false; "OK" to latency }
             cmd == "ATE1" -> { echo = true; "OK" to latency }
             cmd == "ATSP0" -> { searched = false; "OK" to latency }
-            cmd in setOf("ATL0", "ATL1", "ATS0", "ATS1", "ATH0", "ATH1") -> "OK" to latency
+            cmd == "ATH1" -> { headers = true; "OK" to latency }
+            cmd == "ATH0" -> { headers = false; "OK" to latency }
+            cmd == "ATDP" -> "AUTO, ISO 15765-4 (CAN 11/500)" to latency
+            cmd in setOf("ATL0", "ATL1", "ATS0", "ATS1") -> "OK" to latency
             cmd == "ATRV" -> String.format(Locale.US, "%.1fV", vehicle.adapterVoltage) to latency
             cmd == "ATDPN" -> "A6" to latency
             cmd.startsWith("ATSH") -> { header = cmd.removePrefix("ATSH"); "OK" to latency }
+            headers -> ecuOr(lab(cmd)) to latency
             // El ATF solo lo contesta el TCM (7E1), como se espera en la caja FS5A-EL.
             cmd == "221E1C" -> ecuOr(if (header == "7E1") vehicle.atfC?.let { "621E1C" + word(it * 16) } ?: "NO DATA" else "NO DATA") to latency
             cmd == "03" -> ecuOr(if (vehicle.storedDtcs.isEmpty()) "4300" else "43" + hex(vehicle.storedDtcs.size) + vehicle.storedDtcs.joinToString("") { dtcHex(it) }) to latency
@@ -97,6 +103,37 @@ class MockObdTransport(private val vehicle: SimulatedVehicle) : ObdTransport {
             }
             else -> "?" to latency
         }
+    }
+
+    /**
+     * Respuestas con ATH1 para el laboratorio. Valores de demostracion, no de un Mazda real: la PCM contesta
+     * 16E9 y 16E8, rechaza 03B9 con 7F 22 31 y el TCM contesta 1E1C (como la lectura del ATF).
+     */
+    private fun lab(cmd: String): String {
+        fun pcm(vararg b: Int) = isoTp("7E8", b.toList())
+        val ascii = { s: String, n: Int -> s.padEnd(n, '\u0000').take(n).map { it.code } }
+        return when (cmd) {
+            "0100" -> pcm(0x41, 0x00, 0xBE, 0x3F, 0xA8, 0x13)
+            "0904" -> isoTp("7E8", listOf(0x49, 0x04, 0x01) + ascii("SIMCAL-LF-0000", 16))
+            "0906" -> pcm(0x49, 0x06, 0x01, 0x12, 0x34, 0xAB, 0xCD)
+            "090A" -> isoTp("7E8", listOf(0x49, 0x0A, 0x01) + ascii("ECM-EngineControl", 20))
+            "2216E9" -> if (header == "7E0") pcm(0x62, 0x16, 0xE9, *wordBytes(vehicle.adapterVoltage * 8)) else "NO DATA"
+            "2216E8" -> if (header == "7E0") pcm(0x62, 0x16, 0xE8, *wordBytes(42.0 * 65535 / 200)) else "NO DATA"
+            "221E1C" -> if (header == "7E1") vehicle.atfC?.let { isoTp("7E9", listOf(0x62, 0x1E, 0x1C) + wordBytes(it * 16).toList()) } ?: "NO DATA" else "NO DATA"
+            "0167" -> "NO DATA"
+            else -> if (header == "7E0" && cmd.startsWith("22")) pcm(0x7F, 0x22, 0x31) else "NO DATA"
+        }
+    }
+
+    private fun wordBytes(v: Double): IntArray = v.roundToInt().coerceIn(0, 0xFFFF).let { intArrayOf(it shr 8, it and 0xFF) }
+
+    /** Tramas ISO-TP como las imprime el ELM327 con ATH1 y ATS0: trama unica, o primera y consecutivas. */
+    private fun isoTp(id: String, data: List<Int>): String {
+        fun line(bytes: List<Int>) = id + bytes.joinToString("") { hex(it) }
+        if (data.size <= 7) return line(listOf(data.size) + data)
+        val out = mutableListOf(line(listOf(0x10 or (data.size shr 8), data.size and 0xFF) + data.take(6)))
+        data.drop(6).chunked(7).forEachIndexed { i, c -> out += line(listOf(0x20 or ((i + 1) and 0xF)) + c) }
+        return out.joinToString("\r")
     }
 
     private fun ecuOr(answer: String): String = if (vehicle.ecuResponds) answer else "UNABLE TO CONNECT"

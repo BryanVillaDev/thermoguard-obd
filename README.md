@@ -108,13 +108,22 @@ Es un motor estadístico determinista y explicable, sin aprendizaje automático.
 
   La referencia del ventilador aparece con 5 ciclos válidos repartidos en 3 sesiones; antes dice "Aprendiendo comportamiento térmico". No aprende de simulaciones, motor apagado, desconexiones, anomalías, eventos críticos ni ciclos fuera de lo normal. Nunca sube umbrales ni normaliza temperaturas peligrosas.
 - **Seguridad.** Elevada de 101 a 104 °C, advertencia de 105 a 109 °C y crítica desde 110 °C, todo configurable. Las alertas salen de la temperatura real sin suavizar y no dependen del contexto: subir una montaña no baja la gravedad.
-- **PID de fabricante.** En Diagnóstico se listan los del Mazda 3 BL. Solo se lee el ATF (DID 1E1C, con la fórmula sin verificar). Quedan como no disponibles, porque no hay un identificador verificable:
-  - FAN DUTY;
-  - el estado solicitado del ventilador;
-  - la solicitud del aire acondicionado;
-  - `ALTT V`, `ALTF` y `VPWR`: el manual de taller define su nombre, unidad y rango, pero ninguna fuente publica su DID ni su fórmula. Las fuentes consultadas están en `ManufacturerPids.kt`.
+- **PID de fabricante.** En Diagnóstico se listan los del Mazda 3 BL. El sondeo normal solo lee el ATF (DID 1E1C, fórmula sin verificar). FAN DUTY, los relés del ventilador, `ALTT V`, `ALTF`, el interruptor del A/C y el testigo de carga son candidatos del Mazda PID Lab (abajo); `VPWR` sigue sin DID verificable (su equivalente estándar es 0142). Las fuentes están en `ManufacturerPids.kt` y `MazdaLabCatalog`.
 
 El CSV agrega estas columnas: `driving_context`, `engine_running`, `idle_duration_s`, `thermal_trend_30s`, `thermal_trend_60s`, `thermal_recovery_type`, `fan_cycle_inferred`, `fan_inference_evidence`, `fan_requested_duty_pct` (siempre vacía por ahora), `predicted_temp_60s` y `thermal_anomaly`. La tabla `thermal_events` guarda cada recuperación y cada anomalía con su inicio y su fin. El Historial compara los viajes por contexto. Los eventos separan "motor apagado con el vehículo detenido" de "pérdida inesperada de comunicación con el motor encendido".
+
+## Mazda PID Lab (experimental)
+
+En Diagnóstico, "Abrir Mazda PID Lab". Sirve para comprobar, con el vehículo estacionado, si este Mazda contesta a identificadores de fabricante publicados para otros Mazda 3, y juntar evidencia para validarlos a mano. **Ningún parámetro está validado en este vehículo**: una respuesta positiva solo dice que el módulo contesta al identificador, no qué significa ni si la fórmula es correcta, y `NO DATA` no prueba que no exista.
+
+- **Identificar ECU**: `ATI`, `ATDP`, `ATDPN`, y con cabeceras visibles (`ATH1`) `0100` (qué IDs CAN responden: 7E8, 7E9...), `0904` (calibración), `0906` (CVN) y `090A` (nombre de ECU). Guarda la respuesta original y la decodificada. El VIN no se pide.
+- **Validar candidatos Mazda**: consulta una vez cada candidato del catálogo, uno por segundo, intercalado con el sondeo normal justo después de cada lectura del refrigerante. Solo usa cabeceras físicas (7E0 PCM, 7E1 TCM) en CAN de 11 bits y hacia un módulo que se vio responder. Cada consulta restaura `ATH0` y la cabecera 7DF (try/finally en `Elm327Client.experimental`). Un reintento como máximo, solo ante timeout o error del adaptador.
+- **Estados**: `NOT_TESTED`, `POSITIVE_RESPONSE`, `NEGATIVE_RESPONSE` (con su NRC, p. ej. 0x31 requestOutOfRange), `NO_DATA`, `TIMEOUT`, `ADAPTER_ERROR`, `INVALID_PAYLOAD`, `CANDIDATE_DECODED` y `VEHICLE_VALIDATED`. Este último solo lo pone el usuario, a mano y con una nota (multímetro, FORScan).
+- **En vivo**: los candidatos que respondieron se monitorean (uno cada 2 s como máximo) en gráficas sincronizadas con refrigerante, RPM, velocidad, carga, ECU 0142 y ATRV, con marcadores manuales (ventilador y A/C encendidos o apagados, multímetro, observación del mecánico) que solo se guardan estacionado. FAN_DUTY es la orden de la PCM, no las RPM físicas del ventilador.
+- **Seguridad**: lista cerrada en `Elm327Client.isReadOnly` (lectura del catálogo y los AT necesarios; nada de 0x10, 0x11, 0x14, 0x27, 0x2E, 0x2F, 0x31, 0x34-0x37, 0x3D, modo 04 ni `ATCV`; sin barridos de DID). Solo corre con velocidad 0 reciente, ECU respondiendo y sin advertencia térmica (umbrales de `ThermalConfig`); se suspende en cuanto falla alguna.
+- **Exportar evidencia JSON** (botón principal de exportación; "Exportar también en CSV" debajo): CSV (`timestamp, adapter_id, protocol, ecu_calibration, request_header, response_header, command, raw_response, payload_hex, decoded_candidate_value, candidate_formula, validation_status, coolant_temp_c, rpm, speed_kmh, engine_load_pct, voltage_ecu_v, voltage_atrv_v, manual_observation`) y JSON (catálogo con fórmulas y fuentes, identificación, todas las respuestas y errores, marcadores). Vacío = sin dato. Todo VIN escrito a mano se enmascara. El laboratorio vive en memoria: si no se exporta, se pierde al cerrar la app.
+
+Fuente de los candidatos: [OBDb Mazda-3](https://github.com/OBDb/Mazda-3) (CC BY-SA 4.0), `signalsets/v3/default.json` del commit `17b81f1`, con el enlace a la línea de cada definición en `MazdaLabCatalog`. Varios están filtrados en OBDb a otras generaciones (03B9 desde 2019; 1103, 1104 y 0968 hasta 2009) y se marcan así en la pantalla. OBDb pide que quien publique un producto con sus datos los contacte antes (support@clutch.engineering).
 
 ## Lo que OBD-II genérico no puede decir
 
@@ -211,7 +220,8 @@ app/src/main/java/com/thermoguard/obd/
   service          MonitoringService (Foreground Service, dueño de todo el monitoreo)
   overlay          FloatingTemperatureOverlay
   simulation       SimulatedVehicle, MockObdTransport
-  ui               dashboard, connection, history, diagnostics, settings, theme
+  core/obd/lab     Mazda PID Lab: catálogo OBDb, parser ISO-TP, estados, seguridad y exportación (sin Android)
+  ui               dashboard, connection, history, diagnostics, lab, settings, theme
 ```
 
 El servicio es el dueño de la conexión, el sondeo, el motor térmico, las alertas, el registro y el overlay. La Activity solo observa un `StateFlow`.

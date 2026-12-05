@@ -46,7 +46,7 @@ fun Modifier.glass(shape: Shape = PanelShape, tint: Color? = null): Modifier = t
     .border(1.dp, Brush.verticalGradient(0f to TgHairline, 0.35f to Color.Transparent), shape)
 
 /** Iconos de linea fina dibujados a mano, en una reticula de 24 unidades. */
-enum class TgIcon { GAUGE, LINK, HISTORY, DIAG, SETTINGS, THERMO, PEAK, TREND, RPM, SPEED, VOLT, LOAD, CHEVRON, BACK, SIGNAL, DRIVE, STOP, PLAY, CHECK }
+enum class TgIcon { GAUGE, LINK, HISTORY, DIAG, SETTINGS, THERMO, PEAK, TREND, RPM, SPEED, VOLT, LOAD, CHEVRON, BACK, SIGNAL, DRIVE, STOP, PLAY, CHECK, FAN, BOLT, SNOW, FILE }
 
 @Composable
 fun LineIcon(icon: TgIcon, modifier: Modifier = Modifier, color: Color = TgText, size: Dp = 24.dp) {
@@ -150,5 +150,33 @@ fun DrawScope.drawLineIcon(icon: TgIcon, color: Color) {
         TgIcon.STOP -> drawRoundRect(color, p(6.5f, 6.5f), Size(11f * u, 11f * u), androidx.compose.ui.geometry.CornerRadius(2f * u), style = stroke)
         TgIcon.PLAY -> line(8f, 5.5f, 18.5f, 12f, 8f, 18.5f, 8f, 5.5f)
         TgIcon.CHECK -> line(5f, 12.5f, 10f, 17.5f, 19f, 7f)
+        TgIcon.FAN -> {
+            circle(12f, 12f, 1.8f)
+            // Tres aspas: el mismo petalo girado 120 grados.
+            for (i in 0 until 3) {
+                val r = Math.toRadians(i * 120.0)
+                val c = kotlin.math.cos(r).toFloat()
+                val s = kotlin.math.sin(r).toFloat()
+                fun rx(x: Float, y: Float) = 12f + x * c - y * s
+                fun ry(x: Float, y: Float) = 12f + x * s + y * c
+                line(rx(0f, -2f), ry(0f, -2f), rx(-3.5f, -8f), ry(-3.5f, -8f), rx(2f, -9f), ry(2f, -9f), rx(1.5f, -2f), ry(1.5f, -2f))
+            }
+        }
+        TgIcon.BOLT -> line(13.5f, 3f, 6f, 13.5f, 11.5f, 13.5f, 10.5f, 21f, 18f, 10f, 12.5f, 10f, 13.5f, 3f)
+        TgIcon.SNOW -> {
+            for (i in 0 until 3) {
+                val r = Math.toRadians(i * 60.0 + 90.0)
+                val c = kotlin.math.cos(r).toFloat()
+                val s = kotlin.math.sin(r).toFloat()
+                line(12f - 8.5f * c, 12f - 8.5f * s, 12f + 8.5f * c, 12f + 8.5f * s)
+            }
+            circle(12f, 12f, 1.6f)
+        }
+        TgIcon.FILE -> {
+            line(6f, 3f, 14f, 3f, 18f, 7f, 18f, 21f, 6f, 21f, 6f, 3f)
+            line(14f, 3f, 14f, 7f, 18f, 7f)
+            line(9f, 12f, 15f, 12f)
+            line(9f, 16f, 15f, 16f)
+        }
     }
 }

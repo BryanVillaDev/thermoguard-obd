@@ -28,6 +28,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.OutlinedButton
+import com.thermoguard.obd.ui.lab.MazdaPidLabScreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,6 +54,11 @@ fun DiagnosticsScreen() {
     val state by MonitorRepository.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val dtc = state.dtc
+    var lab by rememberSaveable { mutableStateOf(false) }
+    if (lab) {
+        MazdaPidLabScreen(onBack = { lab = false })
+        return
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -122,6 +132,9 @@ fun DiagnosticsScreen() {
 
         Card("Parámetros de fabricante (experimental)") {
             Note(com.thermoguard.obd.core.obd.ManufacturerPids.VEHICLE + ". Experimental y solo lectura: nada sin identificador verificado, y ninguno decide alertas.")
+            OutlinedButton(onClick = { lab = true }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).height(52.dp)) {
+                Text("Abrir Mazda PID Lab (experimental)")
+            }
             com.thermoguard.obd.core.obd.ManufacturerPids.MAZDA_BL.forEachIndexed { i, p ->
                 if (i > 0) RowDivider()
                 val color = if (p.command != null) Tg.Yellow else Tg.TextSecondary
