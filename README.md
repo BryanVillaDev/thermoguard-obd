@@ -73,6 +73,14 @@ One UI puede suspender apps en segundo plano. Para que el monitor no se detenga:
 
 Aun así, Android puede detener la app (cierre forzado, ahorro extremo de batería, reinicio del sistema). La monitorización **no está garantizada de forma permanente**.
 
+## Inicio automático
+
+Un ELM327 Bluetooth clásico nunca se conecta solo al teléfono, así que no sirve como disparador. Lo que sí se conecta solo al encender el carro es su Bluetooth de audio (receptor del encendedor, radio o manos libres). Cuando ese dispositivo se conecta, ThermoGuard arranca la monitorización del adaptador OBD guardado y, si lo eliges, abre el panel. Al desconectarse, espera 2 minutos (las caídas breves del receptor no cortan el viaje) y cierra la sesión.
+
+Configuración (una sola vez): en la tarjeta "Inicio automático" activa la opción, elige el dispositivo del carro y toca "Vincular como dispositivo acompañante" con el carro encendido y la ubicación del teléfono activa. Esa asociación es la que permite a Android 12+ iniciar el servicio en segundo plano. Sin ella solo aparece una notificación "Carro detectado: toca para iniciar ThermoGuard".
+
+Límites: no funciona tras "Forzar detención" hasta volver a abrir la app; requiere los ajustes de batería de Samsung de la sección anterior; si Android bloquea abrir el panel, la monitorización arranca igual y queda en la notificación.
+
 ## Uso
 
 - **Panel**: medidor semicircular, temperatura actual, estado, máxima de la sesión, tendencia, RPM, velocidad, voltaje, carga, gráfica de 5 minutos, edad del dato y botón del overlay.

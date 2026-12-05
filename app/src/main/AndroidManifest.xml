@@ -17,7 +17,13 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Inicio automatico: la asociacion de CompanionDeviceManager con el Bluetooth del carro exime de las
+         restricciones de inicio en segundo plano. Permisos normales: no se piden en tiempo de ejecucion. -->
+    <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" />
+
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
 
     <queries>
         <intent>
@@ -50,6 +56,32 @@
             android:name=".service.MonitoringService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- ACL_CONNECTED/DISCONNECTED estan exentos de los limites de broadcasts implicitos. Exportado porque
+             los envia el sistema; el contenido no se confia: solo se compara la direccion con la elegida. -->
+        <receiver
+            android:name=".autostart.BluetoothTriggerReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".autostart.GraceAlarmReceiver"
+            android:exported="false" />
+
+        <!-- Android 12+: el sistema lo enlaza cuando el dispositivo asociado se conecta o desconecta. -->
+        <service
+            android:name=".autostart.TriggerPresenceService"
+            android:exported="true"
+            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE"
+            tools:targetApi="31">
+            <intent-filter>
+                <action android:name="android.companion.CompanionDeviceService" />
+            </intent-filter>
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"
