@@ -31,6 +31,7 @@ class Elm327Client(
     suspend fun command(cmd: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ElmResponse = mutex.withLock {
         require(isReadOnly(cmd)) { "Comando no permitido (solo lectura): $cmd" }
         if (needsResync) resync()
+        discardPending()
         val start = clock()
         transport.write((cmd + "\r").toByteArray(Charsets.US_ASCII))
         val raw = readUntilPrompt(timeoutMs)
@@ -103,6 +104,15 @@ class Elm327Client(
                 if (p >= 0) return sb.substring(0, p)
             }
         }
+    }
+
+    /**
+     * Descarta bytes que llegaron despues del ultimo prompt (un '>' duplicado de un clon, una
+     * respuesta tardia): si se leyeran como respuesta del comando nuevo, todas las respuestas
+     * siguientes quedarian corridas una posicion.
+     */
+    private suspend fun discardPending() {
+        repeat(32) { if (transport.read(1).isEmpty()) return }
     }
 
     /** Tras un timeout: descarta lo pendiente y fuerza un prompt nuevo. */

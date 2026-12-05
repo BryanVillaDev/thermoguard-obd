@@ -19,6 +19,7 @@ import com.thermoguard.obd.core.alerts.AlertReason
 import com.thermoguard.obd.core.bluetooth.BluetoothObdTransport
 import com.thermoguard.obd.core.obd.DtcDecoder
 import com.thermoguard.obd.core.obd.Elm327Client
+import com.thermoguard.obd.core.obd.Elm327Parser
 import com.thermoguard.obd.core.obd.ElmError
 import com.thermoguard.obd.core.obd.ElmResponse
 import com.thermoguard.obd.core.obd.Metric
@@ -220,8 +221,9 @@ class MonitoringService : Service() {
                     setPhase(ConnectionPhase.ECU_NO_RESPONSE, describe(init.error))
                     delay(3000)
                     val r = c.command("0100", 8000)
-                    if (r is ElmResponse.Ok) init = init.copy(ecuResponded = true, firstBitmap = r)
-                    else init = init.copy(error = (r as ElmResponse.Error).error)
+                    // Mismo criterio que initialize(): solo cuenta una respuesta 41 00 valida.
+                    init = if (r is ElmResponse.Ok && Elm327Parser.payload(r.lines, 1, 0) != null) init.copy(ecuResponded = true, firstBitmap = r)
+                    else init.copy(error = (r as? ElmResponse.Error)?.error)
                 }
                 val supported = c.detectSupportedPids(init.firstBitmap)
                 MonitorRepository.update { it.copy(supportedPids = supported) }
@@ -259,6 +261,7 @@ class MonitoringService : Service() {
         }
         val scheduler = PollingScheduler(metrics)
         var busErrors = 0
+        var timeouts = 0
         var snapshot = TelemetrySnapshot(
             Metric.entries.filter { it !in metrics }.associateWith {
                 Sample(it, null, System.currentTimeMillis(), DataQuality.NO_DATA, Availability.UNSUPPORTED)
@@ -290,8 +293,13 @@ class MonitoringService : Service() {
                 else -> {}
             }
 
-            val busDown = r is ElmResponse.Error && r.error in setOf(ElmError.UNABLE_TO_CONNECT, ElmError.CAN_ERROR, ElmError.BUS_ERROR)
-            busErrors = if (busDown) busErrors + 1 else if (v != null) 0 else busErrors
+            // Un clon colgado deja el socket abierto pero no contesta: se fuerza la reconexion (ATZ de nuevo).
+            timeouts = if (r is ElmResponse.Error && r.error == ElmError.TIMEOUT) timeouts + 1 else 0
+            if (timeouts >= MAX_CONSECUTIVE_TIMEOUTS) throw IOException("El adaptador dejo de responder")
+            // ATRV lo contesta el adaptador, no la ECU: no cuenta para saber si la ECU responde.
+            val busDown = m != Metric.ADAPTER_VOLTAGE && r is ElmResponse.Error &&
+                r.error in setOf(ElmError.UNABLE_TO_CONNECT, ElmError.CAN_ERROR, ElmError.BUS_ERROR)
+            busErrors = if (busDown) busErrors + 1 else if (v != null && m != Metric.ADAPTER_VOLTAGE) 0 else busErrors
             val phase = if (busErrors >= 3) ConnectionPhase.ECU_NO_RESPONSE else ConnectionPhase.ECU_ONLINE
             val snap = snapshot
             MonitorRepository.update {
@@ -490,6 +498,7 @@ class MonitoringService : Service() {
         const val EXTRA_NAME = "name"
         const val EXTRA_SCENARIO = "scenario"
         private const val CHART_WINDOW_MS = 5 * 60 * 1000L
+        private const val MAX_CONSECUTIVE_TIMEOUTS = 5
 
         fun startReal(context: Context, address: String, name: String?) =
             ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java)

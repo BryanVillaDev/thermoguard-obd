@@ -79,4 +79,14 @@ class AlertPolicyTest {
         assertFalse(policy.evaluate(st(ThermalState.STABLE, 1_000), 1_000).fireNow)
         assertTrue(policy.evaluate(st(ThermalState.WARNING, 2_000), 2_000).fireNow)
     }
+
+    @Test fun monitoringLostAfterAcknowledgedCriticalStillSounds() {
+        policy.evaluate(st(ThermalState.CRITICAL, 0), 0)
+        policy.acknowledge(1_000)
+        val lost = ThermalStatus(state = ThermalState.SENSOR_UNAVAILABLE, lastLevel = ThermalState.CRITICAL, currentC = 111.0, lastValidAt = 0, ageMs = 10_001)
+        val d = policy.evaluate(lost, 10_001)
+        assertEquals(AlertLevel.MONITORING_LOST, d.level)
+        assertFalse(d.acknowledged)
+        assertTrue(d.continuousSound)
+    }
 }

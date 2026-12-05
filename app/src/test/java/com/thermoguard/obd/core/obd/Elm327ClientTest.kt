@@ -137,4 +137,17 @@ class Elm327ClientTest {
         assertFalse(init.ecuResponded)
         assertEquals(ElmError.UNABLE_TO_CONNECT, init.error)
     }
+
+    @Test fun extraPromptDoesNotShiftResponses() = runTest {
+        // Algunos clones mandan un '>' de mas tras ATZ: no debe correr las respuestas siguientes.
+        val t = FakeTransport().apply {
+            reply("ATZ", "\r\rELM327 v1.5\r\r>", ">")
+            reply("ATE0", "OK\r\r>")
+            reply("0105", "410582\r\r>")
+        }
+        val c = client(t)
+        c.command("ATZ")
+        assertTrue(c.command("ATE0") is ElmResponse.Ok)
+        assertEquals(90.0, PidDecoder.decodeResponse(Metric.COOLANT, c.command("0105"))!!, 0.0)
+    }
 }

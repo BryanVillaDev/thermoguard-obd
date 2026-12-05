@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /** Bluetooth Classic SPP (RFCOMM) hacia un ELM327 ya emparejado. */
 @SuppressLint("MissingPermission") // El servicio solo arranca en modo real con BLUETOOTH_CONNECT concedido.
@@ -29,18 +30,22 @@ class BluetoothObdTransport(
 
     private var socket: BluetoothSocket? = null
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val incoming = Channel<ByteArray>(Channel.UNLIMITED)
+    /** Trozo que el timeout de [read] saco del canal sin entregarlo; se devuelve primero en la siguiente lectura. */
+    private val leftover = ConcurrentLinkedQueue<ByteArray>()
+    private val incoming = Channel<ByteArray>(Channel.UNLIMITED) { leftover.add(it) }
 
     override suspend fun open() = withContext(Dispatchers.IO) {
         val adapter = adapter() ?: throw IOException("Bluetooth no disponible")
         if (!adapter.isEnabled) throw IOException("Bluetooth apagado")
         val device = adapter.getRemoteDevice(address)
         adapter.cancelDiscovery()
+        // Un socket fallido se cierra: si queda abierto, algunos stacks rechazan el siguiente connect().
+        fun connect(sock: BluetoothSocket) = try { sock.connect(); sock } catch (e: IOException) { runCatching { sock.close() }; throw e }
         val s = try {
-            device.createRfcommSocketToServiceRecord(SPP_UUID).also { it.connect() }
+            connect(device.createRfcommSocketToServiceRecord(SPP_UUID))
         } catch (e: IOException) {
             // Algunos clones ELM327 solo aceptan el socket inseguro.
-            device.createInsecureRfcommSocketToServiceRecord(SPP_UUID).also { it.connect() }
+            connect(device.createInsecureRfcommSocketToServiceRecord(SPP_UUID))
         }
         socket = s
         ioScope.launch {
@@ -67,6 +72,7 @@ class BluetoothObdTransport(
 
     override suspend fun read(timeoutMs: Long): ByteArray {
         if (socket == null) throw IOException("Socket cerrado")
+        leftover.poll()?.let { return it }
         val result = withTimeoutOrNull(timeoutMs) { incoming.receiveCatching() } ?: return ByteArray(0)
         return result.getOrNull() ?: throw (result.exceptionOrNull() as? IOException ?: IOException("Conexion Bluetooth perdida"))
     }
