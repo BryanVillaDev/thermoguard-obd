@@ -14,3 +14,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ThermoGuardOBD"
 include(":app")
+include(":core-obd")
+include(":app-taller")
