@@ -31,6 +31,8 @@ import com.thermoguard.obd.core.obd.ReconnectBackoff
 import com.thermoguard.obd.core.telemetry.Availability
 import com.thermoguard.obd.core.telemetry.DataQuality
 import com.thermoguard.obd.core.telemetry.PollingScheduler
+import com.thermoguard.obd.core.telemetry.ReadingClassifier
+import com.thermoguard.obd.core.telemetry.ReadingFlag
 import com.thermoguard.obd.core.telemetry.TripDistance
 import com.thermoguard.obd.core.telemetry.VehicleOffDetector
 import com.thermoguard.obd.core.telemetry.Sample
@@ -91,6 +93,8 @@ class MonitoringService : Service() {
     private var trip = TripDistance()
     /** Solo en sesiones reales: el simulador no se apaga solo. */
     private var offDetector: VehicleOffDetector? = null
+    /** Uno por fuente (0142 y ATRV): son sensores distintos. */
+    private val voltageClassifiers = mutableMapOf<Metric, ReadingClassifier>()
     private var recorder: SessionRecorder? = null
     private var monitorJob: Job? = null
     private var tickerJob: Job? = null
@@ -171,6 +175,7 @@ class MonitoringService : Service() {
             engine.config = settings.thermal
             engine.reset()
             trip = TripDistance()
+            voltageClassifiers.clear()
             policy.reset()
             // Lo aprendido solo viene de sesiones reales; el simulador arranca de cero y no guarda.
             fan = if (source is Source.Sim) FanCycleDetector(simulated = true) else FanCycleDetector(storedPeaks = prefs.fanPeaks())
@@ -314,7 +319,9 @@ class MonitoringService : Service() {
                 m == Metric.ATF_TEMP || m.pid in supported -> Availability.SUPPORTED
                 else -> Availability.UNSUPPORTED
             }
-            snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
+            // Una mala lectura de voltaje no reemplaza a la ultima buena: queda solo en el evento y el flag.
+            val accepted = v == null || m !in VOLTAGE_METRICS || classifyVoltage(m, v, ts, supported)
+            if (accepted) snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
             when (m) {
                 Metric.COOLANT -> {
                     engine.onCoolant(v, ts); onFanSample(v, ts, snapshot)
@@ -343,6 +350,22 @@ class MonitoringService : Service() {
             }
             if (m == Metric.COOLANT) publish(ts)
         }
+    }
+
+    /** Clasifica una lectura de voltaje, registra sus eventos y publica el flag. false = descartada. */
+    private fun classifyVoltage(m: Metric, v: Double, ts: Long, supported: Set<Int>): Boolean {
+        val r = voltageClassifiers.getOrPut(m) { ReadingClassifier.voltage() }.onReading(v, ts)
+        val source = if (m == Metric.ECU_VOLTAGE) "ECU 0142" else "adaptador ATRV"
+        val value = String.format(java.util.Locale("es", "CO"), "%.2f V (%s)", v, source)
+        if (!r.accepted) event("VOLTAGE_GLITCH", "Lectura de voltaje descartada por aislada: $value")
+        when (r.escalatedTo) {
+            ReadingFlag.INTERMITTENT -> event("VOLTAGE_INTERMITTENT", "Malas lecturas de voltaje repetidas en 10 min (posible adaptador o modulo que contesta raro). Ultima: $value")
+            ReadingFlag.SUSTAINED -> event("VOLTAGE_SUSTAINED", "Voltaje fuera de rango sostenido: $value")
+            else -> {}
+        }
+        // Con 0142 disponible, el flag que cuenta es el de la ECU (el mismo voltaje que se registra).
+        if (m == Metric.ECU_VOLTAGE || Metric.ECU_VOLTAGE.pid !in supported) MonitorRepository.update { it.copy(voltageFlag = r.flag) }
+        return r.accepted
     }
 
     /** Alimenta el detector de ciclos del electroventilador y registra sus eventos. */
@@ -446,6 +469,7 @@ class MonitoringService : Service() {
                 idleTotalSec = status.secondsIdleEngineOn,
                 idleStreakSec = status.idleStreakSec,
                 distanceKm = trip.km,
+                voltageFlag = s.voltageFlag?.name,
                 thermalState = status.state.name,
                 dataQuality = when {
                     status.lastValidAt == null -> "NO_DATA"
@@ -571,6 +595,7 @@ class MonitoringService : Service() {
         const val EXTRA_SCENARIO = "scenario"
         private const val CHART_WINDOW_MS = 5 * 60 * 1000L
         private const val MAX_CONSECUTIVE_TIMEOUTS = 5
+        private val VOLTAGE_METRICS = setOf(Metric.ECU_VOLTAGE, Metric.ADAPTER_VOLTAGE)
 
         fun startReal(context: Context, address: String, name: String?) =
             ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java)

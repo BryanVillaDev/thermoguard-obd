@@ -10,7 +10,7 @@ import java.util.Locale
 object CsvExporter {
 
     const val HEADER =
-        "timestamp,coolant_temp_c,rpm,speed_kmh,engine_load_pct,voltage_v,thermal_trend_c_min,thermal_state,data_quality,atf_temp_c,idle_total_s,idle_streak_s,distance_km"
+        "timestamp,coolant_temp_c,rpm,speed_kmh,engine_load_pct,voltage_v,thermal_trend_c_min,thermal_state,data_quality,atf_temp_c,idle_total_s,idle_streak_s,distance_km,voltage_flag"
 
     fun toCsv(samples: List<SampleEntity>, zone: ZoneId = ZoneId.systemDefault()): String =
         buildString {
@@ -28,7 +28,8 @@ object CsvExporter {
                 append(num(s.atfC, 2)).append(',')
                 append(num(s.idleTotalSec, 0)).append(',')
                 append(num(s.idleStreakSec, 0)).append(',')
-                append(num(s.distanceKm, 2)).append('\n')
+                append(num(s.distanceKm, 2)).append(',')
+                append(s.voltageFlag?.let(::text).orEmpty()).append('\n')
             }
         }
 

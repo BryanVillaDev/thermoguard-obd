@@ -383,8 +383,8 @@ private fun SectionTitle(text: String) {
 
 private fun eventColor(type: String): Color? = when (type) {
     "CRITICAL", "MONITORING_LOST" -> Tg.Critical
-    "WARNING", "IDLE_ANOMALY", "RAPID_RISE" -> Tg.Orange
-    "DISCONNECT" -> Tg.Grey
+    "WARNING", "IDLE_ANOMALY", "RAPID_RISE", "VOLTAGE_SUSTAINED" -> Tg.Orange
+    "DISCONNECT", "VOLTAGE_INTERMITTENT" -> Tg.Grey
     else -> null
 }
 

@@ -64,6 +64,8 @@ data class MonitorState(
     val fan: FanCycleStatus = FanCycleStatus(),
     /** Por que se detuvo solo el ultimo monitoreo (Bluetooth apagado, vehiculo apagado); null = lo detuvo el usuario. */
     val autoStopReason: String? = null,
+    /** Calidad de las ultimas lecturas de voltaje; null = sin lecturas aun. */
+    val voltageFlag: com.thermoguard.obd.core.telemetry.ReadingFlag? = null,
 ) {
     val btConnected get() = phase == ConnectionPhase.INITIALIZING || phase == ConnectionPhase.ECU_ONLINE || phase == ConnectionPhase.ECU_NO_RESPONSE
     val ecuOnline get() = phase == ConnectionPhase.ECU_ONLINE

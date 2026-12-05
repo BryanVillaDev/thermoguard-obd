@@ -33,6 +33,17 @@ El panel muestra la detención actual con motor encendido (velocidad ≤ 5 km/h 
 
 Sin GPS ni permisos de ubicación. Cada viaje suma la velocidad del PID `010D` en el tiempo (décimas de km). Si la ECU entrega el contador `0131` (km desde el último borrado de códigos, en km enteros), se lee al inicio y cada 30 s y solo sirve de piso: recupera lo recorrido durante un corte de Bluetooth. Con el motor en marcha varios módulos contestan ese contador con valores distintos; se toma siempre el mayor y se descartan los saltos imposibles (más de 250 km/h) y las bajadas. El odómetro total (`01A6`) solo existe en carros de 2019 en adelante. El panel y el indicador flotante (opción "Km del viaje") muestran los km del viaje en curso; el Historial, los de cada viaje y el total; el CSV trae `distance_km` acumulado en cada fila.
 
+## Calidad de la lectura de voltaje
+
+Cada lectura cruda de voltaje (`0142` de la ECU o `ATRV` del adaptador, cada una por separado) se clasifica, y `voltage_flag` en el CSV y los eventos lo dejan listo para analizarlo a mano o con IA:
+
+- `OK`: entre 11,5 y 15,2 V.
+- `ISOLATED_GLITCH`: fuera de rango y la lectura siguiente vuelve a lo normal. Es una mala lectura: se descarta (el panel y el CSV conservan el último valor bueno) y queda un evento `VOLTAGE_GLITCH` con el valor crudo.
+- `INTERMITTENT`: 3 o más malas lecturas aisladas en 10 minutos. Apunta al adaptador o a un módulo que contesta raro, no a la carga. Evento `VOLTAGE_INTERMITTENT` una vez.
+- `SUSTAINED`: 2 lecturas seguidas fuera de rango. Se acepta como condición real (regulador o batería) y abre un evento `VOLTAGE_SUSTAINED`.
+
+El CSV graba una fila cada 2 s y el voltaje se lee cada 5 s, así que una sola lectura mala aparece en 2 o 3 filas seguidas: la clasificación se hace sobre la lectura, no sobre las filas.
+
 ## Lo que OBD-II genérico no puede decir
 
 No es posible conocer por OBD-II genérico las RPM reales del electroventilador, la presión ni el nivel del aceite ni el nivel del refrigerante. La app no los muestra ni los estima. Tampoco diagnostica que el electroventilador esté dañado: solo señala patrones compatibles con un problema de refrigeración.
@@ -110,7 +121,7 @@ Un corte de Bluetooth de más de 5 minutos con el carro andando también cierra 
 - **Modo conducción**: solo temperatura, estado y tendencia en grande. No requiere interacción con el vehículo en movimiento.
 - **Overlay**: actívalo desde el panel. Para moverlo, activa "Modo configuración" en Ajustes, arrástralo y vuelve a modo conducción (no táctil).
 - **Ajustes**: umbrales, sonido, vibración, voz, botones de prueba, pantalla encendida e instrucciones de batería.
-- **CSV**: en Historial, abre un viaje y usa "Compartir CSV" o "Guardar CSV". Columnas: `timestamp, coolant_temp_c, rpm, speed_kmh, engine_load_pct, voltage_v, thermal_trend_c_min, thermal_state, data_quality, atf_temp_c, idle_total_s, idle_streak_s, distance_km` (vacío = sin dato).
+- **CSV**: en Historial, abre un viaje y usa "Compartir CSV" o "Guardar CSV". Columnas: `timestamp, coolant_temp_c, rpm, speed_kmh, engine_load_pct, voltage_v, thermal_trend_c_min, thermal_state, data_quality, atf_temp_c, idle_total_s, idle_streak_s, distance_km, voltage_flag` (vacío = sin dato).
 
 ## Arquitectura
 

@@ -317,13 +317,18 @@ private fun MetricsGrid(state: MonitorState, columns: Int) {
     val ecuV = t.fresh(Metric.ECU_VOLTAGE, now, 15_000)
     val (vLabel, vValue, vSub) = if (ecuV != null) Triple("Voltaje ECU", "%.1f".format(ecuV), null)
     else Triple("Voltaje adaptador", value(Metric.ADAPTER_VOLTAGE, "%.1f", 15_000), "Medido por el ELM327 (ATRV), no por la ECU")
+    val vFlagNote = when (state.voltageFlag) {
+        com.thermoguard.obd.core.telemetry.ReadingFlag.INTERMITTENT -> "Lecturas erráticas descartadas (probable mala lectura)"
+        com.thermoguard.obd.core.telemetry.ReadingFlag.SUSTAINED -> "Fuera de rango sostenido: revisar carga"
+        else -> null
+    }
 
     val tiles: List<@Composable (Modifier) -> Unit> = listOf(
         { m -> MetricTile("Máxima de la sesión", formatTemp(status.maxC), "°C", m, icon = TgIcon.PEAK) },
         { m -> TrendTile(status.trendCPerMin, m) },
         { m -> MetricTile("RPM", value(Metric.RPM, "%.0f"), "rpm", m, icon = TgIcon.RPM) },
         { m -> MetricTile("Velocidad", value(Metric.SPEED, "%.0f"), "km/h", m, icon = TgIcon.SPEED) },
-        { m -> MetricTile(vLabel, vValue, "V", m, sub = vSub, icon = TgIcon.VOLT) },
+        { m -> MetricTile(vLabel, vValue, "V", m, sub = vFlagNote ?: vSub, icon = TgIcon.VOLT) },
         { m -> MetricTile("Carga motor", value(Metric.ENGINE_LOAD, "%.0f"), "%", m, icon = TgIcon.LOAD) },
         { m ->
             val atf = if (state.supportedPids != null && state.atfHeader == null) "No disponible" else value(Metric.ATF_TEMP, "%.0f", 15_000)
