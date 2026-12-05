@@ -309,7 +309,9 @@ private fun CandidateCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${c.ecu.label} ${c.ecu.requestHeader} → ${c.ecu.responseHeader}", color = Tg.TextSecondary,
                     style = MaterialTheme.typography.bodySmall.merge(Tg.Tabular), modifier = Modifier.weight(1f))
-                if (validation == null) NotValidatedTag() else Tag("VALIDADO A MANO", Tg.Teal)
+                // La cabecera ya muestra NO VALIDADO cuando hay respuesta: no se repite.
+                if (validation != null) Tag("VALIDADO A MANO", Tg.Teal)
+                else if (status != ValidationStatus.CANDIDATE_DECODED && status != ValidationStatus.POSITIVE_RESPONSE) NotValidatedTag()
             }
             r?.detail?.let { Text(it, color = statusColor(status), style = MaterialTheme.typography.bodySmall) }
             for (s in c.signals) {
