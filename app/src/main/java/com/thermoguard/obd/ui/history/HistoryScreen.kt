@@ -236,6 +236,7 @@ private class Detail(
     val episodes: List<IdleEpisode>,
     val thermal: List<com.thermoguard.obd.data.database.ThermalEventEntity> = emptyList(),
     val contexts: List<com.thermoguard.obd.data.database.ContextSummary> = emptyList(),
+    val electrical: List<com.thermoguard.obd.data.database.ElectricalEventEntity> = emptyList(),
 )
 
 @Composable
@@ -249,7 +250,7 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
 
     LaunchedEffect(id) {
         val samples = repo.samples(id)
-        detail = Detail(samples, repo.events(id), findIdleHeatEpisodes(samples), repo.thermalEvents(id), repo.contextSummary(id))
+        detail = Detail(samples, repo.events(id), findIdleHeatEpisodes(samples), repo.thermalEvents(id), repo.contextSummary(id), repo.electricalEvents(id))
     }
 
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -296,6 +297,17 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
                             Spacer(Modifier.height(8.dp))
                             Legend()
                         }
+                    }
+                }
+            }
+        }
+        detail?.let { d ->
+            item {
+                Box(Modifier.fillMaxWidth().glass()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("VOLTAJE EN LA SESIÓN (ECU Y ADAPTADOR)", color = Tg.TextSecondary, style = LabelCaps)
+                        Spacer(Modifier.height(8.dp))
+                        ElectricalChart(d.samples, d.electrical, d.thermal)
                     }
                 }
             }
@@ -370,6 +382,30 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
                     }
                 }
             }
+            if (d.electrical.isNotEmpty()) {
+                item { SectionTitle("Eventos eléctricos") }
+                items(d.electrical, key = { "e" + it.id }) { e ->
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(fmt(e.at, timeFmt), color = Tg.TextSecondary, style = Tg.Tabular, modifier = Modifier.width(80.dp))
+                        Column(Modifier.weight(1f)) {
+                            val type = com.thermoguard.obd.core.electrical.ElectricalEventType.entries.find { it.name == e.type }
+                            Text("#${e.eventNo} · ${type?.label ?: e.type}", color = electricalColor(e.severity), style = MaterialTheme.typography.bodyMedium)
+                            Text(e.message, color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                buildString {
+                                    append(type?.category?.label ?: e.category)
+                                    e.raw?.let { append(" · respuesta \"").append(it).append('"') }
+                                    e.rpm?.let { append(String.format(esCO, " · %.0f rpm", it)) }
+                                    e.speedKmh?.let { append(String.format(esCO, " · %.0f km/h", it)) }
+                                    e.coolantC?.let { append(" · ").append(temp(it)) }
+                                    append(" · ventilador: sin dato")
+                                },
+                                color = Tg.TextSecondary, style = MaterialTheme.typography.labelSmall.merge(Tg.Tabular),
+                            )
+                        }
+                    }
+                }
+            }
             item { SectionTitle("Eventos") }
             if (d.events.isEmpty()) item { Text("Sin eventos registrados.", color = Tg.TextSecondary) }
             items(d.events, key = { it.id }) { e ->
@@ -426,6 +462,13 @@ private fun thermalEventDetail(e: com.thermoguard.obd.data.database.ThermalEvent
         append(" · inferido, evidencia ").append(ev ?: "--")
     }
     if (e.quality == "BAD") append(" · incompleta")
+}
+
+private fun electricalColor(severity: String): Color = when (severity) {
+    "CRITICAL" -> Tg.Critical
+    "WARNING" -> Tg.Orange
+    "ADVISORY" -> Tg.Yellow
+    else -> Tg.Grey
 }
 
 private fun thermalEventColor(type: String): Color = when (type) {
@@ -494,6 +537,13 @@ private fun Legend() {
         LegendItem(Tg.Orange, "Aviso")
         LegendItem(Tg.Grey, "Desconexión")
     }
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        LegendItem(Tg.Teal.copy(alpha = 0.3f), "Recuperación")
+        LegendItem(Tg.Cold.copy(alpha = 0.3f), "A baja velocidad")
+        LegendItem(Tg.Orange.copy(alpha = 0.3f), "Anomalía en ralentí")
+    }
+    Text("Triángulos arriba: eventos eléctricos, en el mismo eje de tiempo que la gráfica de voltaje.",
+        color = Tg.TextSecondary, style = MaterialTheme.typography.labelSmall)
 }
 
 @Composable
@@ -524,6 +574,9 @@ private fun SessionChart(d: Detail, modifier: Modifier) {
         val vMax = maxOf(120.0, speeds.maxOrNull() ?: 0.0)
         fun x(t: Long) = left + (t - t0).toFloat() / (t1 - t0) * w
         fun y(c: Double) = (h * (1 - (c - yMin) / (yMax - yMin))).toFloat()
+
+        // Recuperaciones termicas y anomalias en ralenti: mismas franjas que en la grafica electrica.
+        thermalBands(d.thermal, t0, t1, ::x, h)
 
         // Calentamiento con el vehiculo detenido
         d.episodes.forEach { e ->
@@ -559,6 +612,9 @@ private fun SessionChart(d: Detail, modifier: Modifier) {
             drawLine(col.copy(alpha = 0.6f), Offset(xx, 0f), Offset(xx, h), 1.dp.toPx())
             drawCircle(col, 4.dp.toPx(), Offset(xx, e.coolantC?.let(::y) ?: 4.dp.toPx()))
         }
+
+        // Marcadores electricos arriba, en el mismo eje de tiempo que la grafica de voltaje.
+        electricalTicks(d.electrical, t0, t1, ::x)
 
         // Eje de tiempo
         drawLine(Tg.TextSecondary.copy(alpha = 0.4f), Offset(left, h), Offset(size.width, h), 1f)

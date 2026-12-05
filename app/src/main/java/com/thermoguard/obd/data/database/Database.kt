@@ -57,7 +57,10 @@ data class SampleEntity(
     val idleStreakSec: Double? = null,
     /** v3. Km acumulados del viaje hasta esta muestra. */
     val distanceKm: Double? = null,
-    /** v5. Calidad de la lectura de voltaje (ReadingFlag): OK, ISOLATED_GLITCH, INTERMITTENT, SUSTAINED. */
+    /**
+     * v5. Estado electrico de la fila. Hasta v6 era la calidad de una sola fuente (OK, ISOLATED_GLITCH, INTERMITTENT,
+     * SUSTAINED) y ya no se escribe; desde v7 es ElectricalFlag, combinando ECU, ATRV, su discrepancia y la comunicacion.
+     */
     val voltageFlag: String? = null,
     /** v6. Analisis termico: contexto de conduccion, tendencias robustas, recuperacion e inferencia del ventilador. */
     val drivingContext: String? = null,
@@ -72,6 +75,20 @@ data class SampleEntity(
     val fanDutyPct: Double? = null,
     val predicted60: Double? = null,
     val thermalAnomaly: Boolean? = null,
+    /** v7. Cada fuente por separado, con su respuesta original y su momento de adquisicion (epoch ms). */
+    val voltageAtrvRaw: String? = null,
+    val voltageAtrvV: Double? = null,
+    val voltageAtrvAt: Long? = null,
+    val voltageEcuV: Double? = null,
+    val voltageEcuAt: Long? = null,
+    /** ECU menos ATRV, solo con lecturas cercanas en el tiempo. */
+    val voltageDeltaV: Double? = null,
+    /** De donde sale voltageV (VoltageSource.csv) y la antiguedad de esa lectura: una fila puede repetir la muestra anterior. */
+    val voltageSource: String? = null,
+    val voltageAgeMs: Long? = null,
+    val voltageSampleId: Long? = null,
+    /** Evento electrico vigente (ElectricalEventEntity.eventNo de la misma sesion). */
+    val electricalEventId: Long? = null,
 )
 
 @Entity(
@@ -117,6 +134,37 @@ data class ThermalEventEntity(
     val fanEvidence: String?,
 )
 
+/** v7. Evento electrico inmutable: el mismo que muestra la alerta y que citan las filas del CSV. */
+@Entity(
+    tableName = "electrical_events",
+    foreignKeys = [ForeignKey(entity = SessionEntity::class, parentColumns = ["id"], childColumns = ["sessionId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("sessionId")],
+)
+data class ElectricalEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: Long,
+    /** electrical_event_id del CSV: correlativo dentro de la sesion. */
+    val eventNo: Long,
+    val at: Long,
+    /** ElectricalEventType, ElectricalCategory y ElectricalSeverity. */
+    val type: String,
+    val category: String,
+    val severity: String,
+    val source: String?,
+    val sampleId: Long?,
+    val raw: String?,
+    val valueV: Double?,
+    val otherV: Double?,
+    val deltaV: Double?,
+    val engineState: String,
+    val rpm: Double?,
+    val speedKmh: Double?,
+    val coolantC: Double?,
+    val drivingContext: String?,
+    val independentCount: Int,
+    val message: String,
+)
+
 /** v6. Observaciones del aprendizaje termico (solo sesiones reales). */
 @Entity(
     tableName = "thermal_observations",
@@ -156,6 +204,9 @@ interface SessionDao {
     @Query("UPDATE samples SET recoveryType = :type, fanCycleInferred = :fan, fanEvidence = :evidence WHERE sessionId = :id AND timestamp BETWEEN :from AND :to")
     suspend fun tagRecovery(id: Long, from: Long, to: Long, type: String, fan: Boolean, evidence: String?)
 
+    @Insert suspend fun insertElectricalEvent(e: ElectricalEventEntity)
+    @Query("SELECT * FROM electrical_events WHERE sessionId = :id ORDER BY at") suspend fun electricalEvents(id: Long): List<ElectricalEventEntity>
+
     @Insert suspend fun insertObservations(o: List<ThermalObservationEntity>)
     @Query("SELECT o.* FROM thermal_observations o JOIN sessions s ON s.id = o.sessionId WHERE s.simulated = 0")
     suspend fun observations(): List<ThermalObservationEntity>
@@ -168,8 +219,8 @@ interface SessionDao {
 data class ContextSummary(val context: String, val samples: Int, val avgC: Double?, val maxC: Double?)
 
 @Database(
-    entities = [SessionEntity::class, SampleEntity::class, EventEntity::class, ThermalEventEntity::class, ThermalObservationEntity::class],
-    version = 6, exportSchema = true,
+    entities = [SessionEntity::class, SampleEntity::class, EventEntity::class, ThermalEventEntity::class, ThermalObservationEntity::class, ElectricalEventEntity::class],
+    version = 7, exportSchema = true,
 )
 abstract class ThermoGuardDatabase : RoomDatabase() {
     abstract fun sessions(): SessionDao
@@ -179,7 +230,7 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
 
         fun get(context: Context): ThermoGuardDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ThermoGuardDatabase::class.java, "thermoguard.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .addCallback(closeOrphans)
                 .build().also { instance = it }
         }
@@ -197,6 +248,20 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_thermal_observations_sessionId` ON `thermal_observations` (`sessionId`)")
             }
         }
+
+        /** Solo agrega columnas y una tabla: no toca el historial (las sesiones anteriores quedan con null). */
+        val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                listOf(
+                    "voltageAtrvRaw TEXT", "voltageAtrvV REAL", "voltageAtrvAt INTEGER", "voltageEcuV REAL", "voltageEcuAt INTEGER",
+                    "voltageDeltaV REAL", "voltageSource TEXT", "voltageAgeMs INTEGER", "voltageSampleId INTEGER", "electricalEventId INTEGER",
+                ).forEach { db.execSQL("ALTER TABLE samples ADD COLUMN $it") }
+                db.execSQL(CREATE_ELECTRICAL_EVENTS)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_electrical_events_sessionId` ON `electrical_events` (`sessionId`)")
+            }
+        }
+
+        private const val CREATE_ELECTRICAL_EVENTS = "CREATE TABLE IF NOT EXISTS `electrical_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `eventNo` INTEGER NOT NULL, `at` INTEGER NOT NULL, `type` TEXT NOT NULL, `category` TEXT NOT NULL, `severity` TEXT NOT NULL, `source` TEXT, `sampleId` INTEGER, `raw` TEXT, `valueV` REAL, `otherV` REAL, `deltaV` REAL, `engineState` TEXT NOT NULL, `rpm` REAL, `speedKmh` REAL, `coolantC` REAL, `drivingContext` TEXT, `independentCount` INTEGER NOT NULL, `message` TEXT NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
 
         private const val CREATE_THERMAL_EVENTS = "CREATE TABLE IF NOT EXISTS `thermal_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER NOT NULL, `type` TEXT NOT NULL, `startC` REAL, `peakC` REAL, `minC` REAL, `dropC` REAL, `durationSec` REAL NOT NULL, `coolRateCPerMin` REAL, `avgSpeedKmh` REAL, `avgRpm` REAL, `avgLoadPct` REAL, `loadRangePct` REAL, `context` TEXT, `quality` TEXT, `fanEvidence` TEXT, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
         private const val CREATE_THERMAL_OBSERVATIONS = "CREATE TABLE IF NOT EXISTS `thermal_observations` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `at` INTEGER NOT NULL, `kind` TEXT NOT NULL, `context` TEXT, `value` REAL NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"

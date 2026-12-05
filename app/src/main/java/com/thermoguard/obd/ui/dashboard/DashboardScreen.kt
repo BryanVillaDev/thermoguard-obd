@@ -156,6 +156,14 @@ private fun ScrollColumn(modifier: Modifier, content: @Composable ColumnScope.()
 private fun Banners(state: MonitorState, vm: DashboardViewModel) {
     if (state.simulated) SimBanner(state)
     AlertBanner(state.alert, vm::acknowledge)
+    state.electricalAlert?.let { e ->
+        val color = when (e.severity) {
+            com.thermoguard.obd.core.electrical.ElectricalSeverity.CRITICAL -> TgRed
+            com.thermoguard.obd.core.electrical.ElectricalSeverity.WARNING -> TgOrange
+            else -> TgYellow
+        }
+        WarningCard("${e.type.label} · evento eléctrico #${e.id}", "${e.category.label}. ${e.message}", color)
+    }
 }
 
 /** Grafica, edad del dato, acciones y overlay. */
@@ -325,22 +333,22 @@ private fun MetricsGrid(state: MonitorState, columns: Int) {
     fun value(m: Metric, fmt: String, maxAge: Long = 5000): String =
         if (t[m]?.availability == Availability.UNSUPPORTED) "No soportado" else t.fresh(m, now, maxAge)?.let { fmt.format(it) } ?: "--"
 
-    // Voltaje ECU (0142) si hay dato fresco; si no, el del adaptador (ATRV) rotulado aparte.
-    val ecuV = t.fresh(Metric.ECU_VOLTAGE, now, 15_000)
-    val (vLabel, vValue, vSub) = if (ecuV != null) Triple("Voltaje ECU", "%.1f".format(ecuV), null)
-    else Triple("Voltaje adaptador", value(Metric.ADAPTER_VOLTAGE, "%.1f", 15_000), "Medido por el ELM327 (ATRV), no por la ECU")
-    val vFlagNote = when (state.voltageFlag) {
-        com.thermoguard.obd.core.telemetry.ReadingFlag.INTERMITTENT -> "Lecturas erráticas descartadas (probable mala lectura)"
-        com.thermoguard.obd.core.telemetry.ReadingFlag.SUSTAINED -> "Fuera de rango sostenido: revisar carga"
-        else -> null
-    }
+    // Mismo criterio que el CSV: ECU (0142) si esta fresca, si no ATRV, siempre rotulado; la otra fuente debajo.
+    val el = state.electrical
+    val vLabel = if (el?.source == com.thermoguard.obd.core.electrical.VoltageSource.ATRV) "Voltaje adaptador (ATRV)" else "Voltaje ECU (0142)"
+    val vValue = el?.voltageV?.let { "%.1f".format(it) } ?: "--"
+    val vSub = buildString {
+        if (el?.source == com.thermoguard.obd.core.electrical.VoltageSource.ECU) el?.atrvV?.let { append("ATRV %.1f V".format(it)) }
+        el?.deltaV?.let { append(" · Δ %+.2f V".format(it)) }
+        el?.flag?.takeIf { it != com.thermoguard.obd.core.electrical.ElectricalFlag.OK }?.let { append(if (isEmpty()) "" else " · ").append(it.label) }
+    }.trim().ifEmpty { null }
 
     val tiles: List<@Composable (Modifier) -> Unit> = listOf(
         { m -> MetricTile("Máxima de la sesión", formatTemp(status.maxC), "°C", m, icon = TgIcon.PEAK) },
         { m -> TrendTile(status.trendCPerMin, m) },
         { m -> MetricTile("RPM", value(Metric.RPM, "%.0f"), "rpm", m, icon = TgIcon.RPM) },
         { m -> MetricTile("Velocidad", value(Metric.SPEED, "%.0f"), "km/h", m, icon = TgIcon.SPEED) },
-        { m -> MetricTile(vLabel, vValue, "V", m, sub = vFlagNote ?: vSub, icon = TgIcon.VOLT) },
+        { m -> MetricTile(vLabel, vValue, "V", m, sub = vSub, icon = TgIcon.VOLT) },
         { m -> MetricTile("Carga motor", value(Metric.ENGINE_LOAD, "%.0f"), "%", m, icon = TgIcon.LOAD) },
         { m ->
             val atf = if (state.supportedPids != null && state.atfHeader == null) "No disponible" else value(Metric.ATF_TEMP, "%.0f", 15_000)

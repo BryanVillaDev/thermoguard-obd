@@ -78,8 +78,10 @@ data class MonitorState(
     val profile: VehicleThermalProfile = VehicleThermalProfile(),
     /** Por que se detuvo solo el ultimo monitoreo (Bluetooth apagado, vehiculo apagado); null = lo detuvo el usuario. */
     val autoStopReason: String? = null,
-    /** Calidad de las ultimas lecturas de voltaje; null = sin lecturas aun. */
-    val voltageFlag: com.thermoguard.obd.core.telemetry.ReadingFlag? = null,
+    /** Voltaje por fuente, su discrepancia y el estado electrico combinado; null = sin lecturas aun. */
+    val electrical: com.thermoguard.obd.core.electrical.ElectricalRow? = null,
+    /** Alerta electrica vigente: el mismo evento inmutable que queda en el historial. */
+    val electricalAlert: com.thermoguard.obd.core.electrical.ElectricalEvent? = null,
 ) {
     val btConnected get() = phase == ConnectionPhase.INITIALIZING || phase == ConnectionPhase.ECU_ONLINE || phase == ConnectionPhase.ECU_NO_RESPONSE
     val ecuOnline get() = phase == ConnectionPhase.ECU_ONLINE

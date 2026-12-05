@@ -75,10 +75,22 @@ object PidDecoder {
         return decode(metric, payload)
     }
 
-    /** "12.6V" -> 12.6 */
-    fun parseAtrv(lines: List<String>): Double? =
-        lines.firstNotNullOfOrNull { Regex("""(\d{1,2}(?:\.\d+)?)\s*V""", RegexOption.IGNORE_CASE).find(it) }
-            ?.groupValues?.get(1)?.toDoubleOrNull()
+    /** Rango que el ELM327 puede reportar estando vivo: se alimenta del mismo pin 16 que mide. */
+    val ATRV_PLAUSIBLE_V = 6.0..30.0
+
+    private val atrvLine = Regex("""(\d{1,2})(\.\d{1,2})? ?V""")
+
+    /**
+     * Validacion estricta de ATRV: una sola linea con el formato del ELM327 ("12.6V", "14.10V").
+     * Basura, otras unidades ("mV", coma decimal), varias lineas (respuesta corrida de otro comando) o
+     * una respuesta truncada sin la "V" devuelven null. Un valor alto pero posible (16,3 V) se acepta:
+     * se conserva como evidencia, no se descarta aqui.
+     */
+    fun parseAtrv(lines: List<String>): Double? {
+        val line = lines.singleOrNull()?.trim() ?: return null
+        val m = atrvLine.matchEntire(line) ?: return null
+        return (m.groupValues[1] + m.groupValues[2]).toDoubleOrNull()?.takeIf { it in ATRV_PLAUSIBLE_V }
+    }
 }
 
 object SupportedPids {

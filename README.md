@@ -33,16 +33,42 @@ El panel muestra la detención actual con motor encendido (velocidad ≤ 5 km/h 
 
 Sin GPS ni permisos de ubicación. Cada viaje suma la velocidad del PID `010D` en el tiempo (décimas de km). Si la ECU entrega el contador `0131` (km desde el último borrado de códigos, en km enteros), se lee al inicio y cada 30 s y solo sirve de piso: recupera lo recorrido durante un corte de Bluetooth. Con el motor en marcha varios módulos contestan ese contador con valores distintos; se toma siempre el mayor y se descartan los saltos imposibles (más de 250 km/h) y las bajadas. El odómetro total (`01A6`) solo existe en carros de 2019 en adelante. El panel y el indicador flotante (opción "Km del viaje") muestran los km del viaje en curso; el Historial, los de cada viaje y el total; el CSV trae `distance_km` acumulado en cada fila.
 
-## Calidad de la lectura de voltaje
+## Monitoreo eléctrico
 
-Cada lectura cruda de voltaje (`0142` de la ECU o `ATRV` del adaptador, cada una por separado) se clasifica, y `voltage_flag` en el CSV y los eventos lo dejan listo para analizarlo a mano o con IA:
+`ElectricalMonitoringEngine` (en `core/electrical`) vigila el voltaje con dos fuentes que nunca se mezclan: el PID `0142` de la ECU, si el bitmap lo anuncia, y `ATRV`, el voltaje que mide el adaptador en su pin 16. Cada una se consulta por separado, cada 5 s, por la misma cola serializada del ELM327. Los umbrales son preventivos y configurables en `ElectricalConfig`; no son especificaciones de Mazda.
 
-- `OK`: entre 11,5 y 15,2 V.
-- `ISOLATED_GLITCH`: fuera de rango y la lectura siguiente vuelve a lo normal. Es una mala lectura: se descarta (el panel y el CSV conservan el último valor bueno) y queda un evento `VOLTAGE_GLITCH` con el valor crudo.
-- `INTERMITTENT`: 3 o más malas lecturas aisladas en 10 minutos. Apunta al adaptador o a un módulo que contesta raro, no a la carga. Evento `VOLTAGE_INTERMITTENT` una vez.
-- `SUSTAINED`: 2 lecturas seguidas fuera de rango. Se acepta como condición real (regulador o batería) y abre un evento `VOLTAGE_SUSTAINED`.
+- **Lecturas independientes.** Cada consulta es una muestra con su número (`voltage_sample_id`), su respuesta original, su valor y su hora. Las filas del CSV (cada 2 s) solo la citan, con su antigüedad (`voltage_age_ms`). Una muestra repetida en varias filas cuenta una sola vez.
+- **ATRV estricto.** Solo vale una línea con el formato del ELM327 (`12.6V`) entre 6 y 30 V. Basura, otras unidades, respuestas truncadas o corridas cuentan como error de comunicación, nunca como 0 V.
+- **Nada se descarta.** Un pico de 16,3 V queda en el panel, el CSV y el evento, venga de la ECU o de ATRV.
+- **La ECU manda.** Con `0142` disponible y reciente, la ECU es la fuente prioritaria: `voltage_v` es la suya y ella decide las alertas. ATRV sigue midiéndose aparte y nunca se mezcla.
+- **Sobretensión.** Una lectura de más de 15 V da un aviso preventivo "sin confirmar". Se distinguen tres casos:
+  - **Confirmada:** las dos fuentes sobre 15 V a la vez (advertencia). Si la ECU suma tres lecturas seguidas de 15,5 V o más, pasa a crítica.
+  - **No corroborada:** dos lecturas seguidas de una sola fuente que la otra no acompaña. Es advertencia si viene de la ECU o si no hay ECU para contrastar, y aviso si es el ATRV con la ECU normal. Siempre pide verificar con multímetro.
+  - **Picos repetidos:** tres picos aislados en 10 min.
+- **Desfase sistemático.** Si en 6 pares seguidos el ATRV se aparta de la ECU siempre en lo mismo (más de 0,5 V, con dispersión de 0,15 V o menos), se registra una vez como "desfase sistemático". Desde ahí, un ATRV que sigue a la ECU con ese desfase no dispara alertas propias. Solo avisa si, aun descontando el desfase, pasa de 15 V, o si se aparta de él. **Ningún valor se corrige**: el CSV guarda lo que contestó el adaptador. Calibrar exige comparar antes con un multímetro en la batería.
+  - Viaje real del 5 de diciembre: el ATRV marcó una mediana de +2,19 V sobre la ECU (16,1 frente a 13,9 V), también con el motor apagado (14,6 frente a 12,34 V).
+  - Antes salían 706 filas `OVERVOLTAGE_CRITICAL`. Ahora quedan tres avisos en los primeros 30 s y luego `SENSOR_OFFSET`.
+- **Voltaje bajo.** Dos lecturas seguidas bajo 12,5 V con el motor encendido, o bajo 11,5 V con el motor apagado. Durante el arranque, y los 10 s siguientes, la caída es normal y no cuenta. El estado del motor sale de las RPM y, sin ellas, del contexto de `ThermalIntelligence`.
+- **Discrepancia.** ECU y ATRV se comparan solo con muestras nuevas tomadas con menos de 3 s de diferencia. Tres pares seguidos con más de 0,5 V de diferencia son una discrepancia entre sensores, no una falla eléctrica. Con un desfase reconocido, cuenta apartarse 0,4 V de ese desfase.
+- **Caída en ralentí.** Con el motor encendido y a 5 km/h o menos, dos lecturas seguidas 0,3 V bajo la mediana de los últimos 90 s quedan como `IDLE_VOLTAGE_DROP`. Usa la ECU, o el ATRV si no hay ECU. Es informativa: no alerta ni notifica.
+  - Al cerrar una recuperación térmica, las caídas ocurridas desde 30 s antes del pico se registran juntas en el evento `VOLTAGE_DROP_RECOVERY`, como coincidencia en el tiempo y sin atribuirlas al electroventilador.
+  - Viaje real a las 15:29: a 0-3 km/h y 103 °C, las dos fuentes bajaron juntas (ECU de 13,7 a 12,0 V). La carga subió de 40 a 55 % y el refrigerante bajó a 99 °C.
+- **Tres categorías.** Cada evento es una anomalía eléctrica sospechada, una discrepancia entre sensores o un error de comunicación. Guarda el contexto: estado del motor, RPM, velocidad y refrigerante. La orden del electroventilador no se puede leer, así que una caída de voltaje nunca se le atribuye.
 
-El CSV graba una fila cada 2 s y el voltaje se lee cada 5 s, así que una sola lectura mala aparece en 2 o 3 filas seguidas: la clasificación se hace sobre la lectura, no sobre las filas.
+Cada evento es inmutable y se guarda en la tabla `electrical_events` (Room v7, la migración solo agrega). La notificación, la tarjeta del panel y el Historial muestran ese mismo evento con su número. Las filas del CSV grabadas mientras sigue vigente lo citan en `electrical_event_id`. El detalle de cada viaje trae una gráfica con las dos fuentes, sus lecturas reales y los eventos como marcadores, por capas. Las gráficas de refrigerante y voltaje comparten el eje de tiempo de la sesión. Las dos muestran las recuperaciones térmicas como franjas, y la de refrigerante marca arriba los eventos eléctricos.
+
+El CSV agrega al final: `voltage_atrv_raw`, `voltage_atrv_v`, `voltage_atrv_timestamp`, `voltage_ecu_v`, `voltage_ecu_timestamp`, `voltage_delta_v` (ECU menos ATRV), `voltage_source`, `voltage_age_ms`, `voltage_sample_id` y `electrical_event_id`. `voltage_v` sigue en su lugar: es la ECU si está fresca y si no ATRV, y `voltage_source` dice cuál.
+
+**Cambio de significado de `voltage_flag`.** Hasta la v6 era la calidad de una sola fuente (`OK`, `ISOLATED_GLITCH`, `INTERMITTENT`, `SUSTAINED`) y los picos de ATRV no lo cambiaban si había `0142`. Desde la v7 combina las dos fuentes, su discrepancia y la comunicación. Sus valores, por prioridad, son:
+- `OVERVOLTAGE_CRITICAL` y `OVERVOLTAGE` (confirmadas por ambas fuentes);
+- `LOW_VOLTAGE` y `OVERVOLTAGE_UNCORROBORATED`;
+- `HIGH_INTERMITTENT` y `HIGH_ISOLATED`;
+- `IDLE_VOLTAGE_DROP`;
+- `SENSOR_DISCREPANCY` y `SENSOR_OFFSET`;
+- `LOW_ISOLATED`;
+- `COMM_ERROR`, `OK` y `NO_DATA`. Los viajes viejos conservan los valores anteriores.
+
+**Pendiente.** Si dos módulos contestan `0142` con escalas distintas (ya pasó con `0131`), con `ATH0` no se ve cuál habló. La respuesta original de cada lectura queda en el evento: si trae dos líneas, contestaron dos módulos. Confirmarlo exige `ATH1`, que cambia el formato de todas las respuestas, así que no se usa. Tampoco se calibra el adaptador (`ATCV`).
 
 ## Análisis térmico (contexto, recuperaciones y electroventilador)
 
@@ -52,7 +78,7 @@ Es un motor estadístico determinista y explicable, sin aprendizaje automático.
   - motor apagado;
   - calentando;
   - detenido en ralentí;
-  - tráfico con paradas;
+  - tráfico lento o con paradas (también si en 45 s la velocidad no pasa de 15 km/h, para no llamar "normal" al avance a paso de tráfico);
   - carga baja, normal o carga alta;
   - recuperación en movimiento;
   - sin datos.
@@ -63,7 +89,7 @@ Es un motor estadístico determinista y explicable, sin aprendizaje automático.
   - variación de carga;
   - contexto y calidad de las muestras.
 
-  Se clasifica en movimiento, probable ventilador en ralentí, mixta o indeterminada. Una bajada de temperatura por sí sola nunca se atribuye al ventilador.
+  Se clasifica en movimiento, probable ventilador en ralentí, a baja velocidad (`LOW_SPEED_THERMAL_RECOVERY`, sin pasar de 5 km/h ni cumplir los criterios del ventilador), mixta o indeterminada. Una bajada de temperatura por sí sola nunca se atribuye al ventilador. Si la conexión se corta 20 s o más después del mínimo, el descenso ya estaba completo: se clasifica igual, con calidad parcial, y no alimenta el aprendizaje.
 - **Ciclo probable del electroventilador** (`FanCycleInferenceEngine`). Exige todo lo siguiente:
   - motor encendido y 0 km/h;
   - al menos 30 s detenido antes del pico;
@@ -82,7 +108,11 @@ Es un motor estadístico determinista y explicable, sin aprendizaje automático.
 
   La referencia del ventilador aparece con 5 ciclos válidos repartidos en 3 sesiones; antes dice "Aprendiendo comportamiento térmico". No aprende de simulaciones, motor apagado, desconexiones, anomalías, eventos críticos ni ciclos fuera de lo normal. Nunca sube umbrales ni normaliza temperaturas peligrosas.
 - **Seguridad.** Elevada de 101 a 104 °C, advertencia de 105 a 109 °C y crítica desde 110 °C, todo configurable. Las alertas salen de la temperatura real sin suavizar y no dependen del contexto: subir una montaña no baja la gravedad.
-- **PID de fabricante.** En Diagnóstico se listan los del Mazda 3 BL. Solo se lee el ATF (DID 1E1C, con la fórmula sin verificar). FAN DUTY, el estado solicitado del ventilador y la solicitud del aire acondicionado quedan como no disponibles: no hay un identificador verificable.
+- **PID de fabricante.** En Diagnóstico se listan los del Mazda 3 BL. Solo se lee el ATF (DID 1E1C, con la fórmula sin verificar). Quedan como no disponibles, porque no hay un identificador verificable:
+  - FAN DUTY;
+  - el estado solicitado del ventilador;
+  - la solicitud del aire acondicionado;
+  - `ALTT V`, `ALTF` y `VPWR`: el manual de taller define su nombre, unidad y rango, pero ninguna fuente publica su DID ni su fórmula. Las fuentes consultadas están en `ManufacturerPids.kt`.
 
 El CSV agrega estas columnas: `driving_context`, `engine_running`, `idle_duration_s`, `thermal_trend_30s`, `thermal_trend_60s`, `thermal_recovery_type`, `fan_cycle_inferred`, `fan_inference_evidence`, `fan_requested_duty_pct` (siempre vacía por ahora), `predicted_temp_60s` y `thermal_anomaly`. La tabla `thermal_events` guarda cada recuperación y cada anomalía con su inicio y su fin. El Historial compara los viajes por contexto. Los eventos separan "motor apagado con el vehículo detenido" de "pérdida inesperada de comunicación con el motor encendido".
 

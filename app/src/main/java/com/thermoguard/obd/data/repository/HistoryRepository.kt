@@ -86,6 +86,9 @@ class HistoryRepository(private val dao: SessionDao) {
     suspend fun thermalEvents(id: Long): List<com.thermoguard.obd.data.database.ThermalEventEntity> =
         withContext(Dispatchers.IO) { dao.thermalEvents(id) }
 
+    suspend fun electricalEvents(id: Long): List<com.thermoguard.obd.data.database.ElectricalEventEntity> =
+        withContext(Dispatchers.IO) { dao.electricalEvents(id) }
+
     suspend fun contextSummary(id: Long): List<com.thermoguard.obd.data.database.ContextSummary> =
         withContext(Dispatchers.IO) { dao.contextSummary(id) }
 

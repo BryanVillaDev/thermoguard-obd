@@ -1,7 +1,12 @@
 package com.thermoguard.obd.data
 
+import com.thermoguard.obd.core.electrical.ElectricalMonitoringEngine
+import com.thermoguard.obd.core.electrical.VehicleSnapshot
+import com.thermoguard.obd.core.electrical.VoltageSource
 import com.thermoguard.obd.data.database.SampleEntity
 import com.thermoguard.obd.data.repository.CsvExporter
+import com.thermoguard.obd.data.repository.toEntity
+import com.thermoguard.obd.data.repository.withElectrical
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.ZoneOffset
@@ -9,17 +14,24 @@ import java.util.Locale
 
 class CsvExporterTest {
 
-    private fun sample(coolant: Double?, rpm: Double?) = SampleEntity(
-        sessionId = 1, timestamp = 0L, coolantC = coolant, rpm = rpm, speedKmh = null,
+    private fun sample(coolant: Double?, rpm: Double?, timestamp: Long = 0L) = SampleEntity(
+        sessionId = 1, timestamp = timestamp, coolantC = coolant, rpm = rpm, speedKmh = null,
         engineLoadPct = 35.27, voltageV = 14.1, trendCPerMin = 0.5, thermalState = "NORMAL", dataQuality = "OK",
     )
+
+    private fun columns(csv: String, row: Int): Map<String, String> {
+        val lines = csv.lines()
+        return lines[0].split(',').zip(lines[row].split(',')).toMap()
+    }
 
     @Test fun headerIsExact() {
         val first = CsvExporter.toCsv(emptyList()).lines().first()
         assertEquals(
             "timestamp,coolant_temp_c,rpm,speed_kmh,engine_load_pct,voltage_v,thermal_trend_c_min,thermal_state,data_quality,atf_temp_c,idle_total_s,idle_streak_s,distance_km,voltage_flag," +
                 "driving_context,engine_running,idle_duration_s,thermal_trend_30s,thermal_trend_60s,thermal_recovery_type," +
-                "fan_cycle_inferred,fan_inference_evidence,fan_requested_duty_pct,predicted_temp_60s,thermal_anomaly",
+                "fan_cycle_inferred,fan_inference_evidence,fan_requested_duty_pct,predicted_temp_60s,thermal_anomaly," +
+                "voltage_atrv_raw,voltage_atrv_v,voltage_atrv_timestamp,voltage_ecu_v,voltage_ecu_timestamp,voltage_delta_v," +
+                "voltage_source,voltage_age_ms,voltage_sample_id,electrical_event_id",
             first,
         )
     }
@@ -29,7 +41,7 @@ class CsvExporterTest {
         Locale.setDefault(Locale.forLanguageTag("es-CO")) // usa coma decimal; el CSV no debe
         try {
             val row = CsvExporter.toCsv(listOf(sample(null, 812.0)), ZoneOffset.ofHours(-5)).lines()[1]
-            assertEquals("1969-12-31T19:00:00-05:00,,812,,35.3,14.10,0.50,NORMAL,OK,,,,,,,,,,,,,,,,", row)
+            assertEquals("1969-12-31T19:00:00-05:00,,812,,35.3,14.10,0.50,NORMAL,OK,,,,,,,,,,,,,,,,,,,,,,,,,,", row)
         } finally {
             Locale.setDefault(previous)
         }
@@ -39,6 +51,62 @@ class CsvExporterTest {
         val row = CsvExporter.toCsv(listOf(sample(98.5, null)), ZoneOffset.UTC).lines()[1].split(',')
         assertEquals("98.5", row[1])
         assertEquals("", row[2])
-        assertEquals(25, row.size)
+        assertEquals(35, row.size)
+    }
+
+    @Test fun electricalColumnsKeepEachSourceApart() {
+        val e = ElectricalMonitoringEngine()
+        e.onReading(VoltageSource.ECU, "41 42 36 4C", 13.9, 1_000, VehicleSnapshot(rpm = 800.0))
+        val atrv = e.onReading(VoltageSource.ATRV, "13.4V", 13.4, 1_300, VehicleSnapshot(rpm = 800.0))
+        val csv = CsvExporter.toCsv(listOf(sample(90.0, 800.0, 2_000).withElectrical(e.row(2_000))), ZoneOffset.UTC)
+        val c = columns(csv, 1)
+        assertEquals("13.90", c["voltage_v"]) // ECU fresca: voltage_v es la ECU, y lo dice voltage_source
+        assertEquals("ECU_0142", c["voltage_source"])
+        assertEquals("1000", c["voltage_age_ms"])
+        assertEquals("1", c["voltage_sample_id"])
+        assertEquals("13.4V", c["voltage_atrv_raw"])
+        assertEquals("13.40", c["voltage_atrv_v"])
+        assertEquals("1970-01-01T00:00:01.3Z", c["voltage_atrv_timestamp"])
+        assertEquals("13.900", c["voltage_ecu_v"])
+        assertEquals("1970-01-01T00:00:01Z", c["voltage_ecu_timestamp"])
+        assertEquals("0.500", c["voltage_delta_v"])
+        assertEquals("OK", c["voltage_flag"])
+        assertEquals("", c["electrical_event_id"])
+        assertEquals(2L, atrv.reading.sampleId)
+
+        // Sin lectura reciente: todo vacio, nada inventado.
+        val stale = columns(CsvExporter.toCsv(listOf(sample(90.0, 800.0, 60_000).withElectrical(e.row(60_000))), ZoneOffset.UTC), 1)
+        listOf("voltage_v", "voltage_atrv_raw", "voltage_atrv_v", "voltage_ecu_v", "voltage_delta_v", "voltage_source", "voltage_age_ms", "voltage_sample_id")
+            .forEach { assertEquals(it, "", stale[it]) }
+        assertEquals("NO_DATA", stale["voltage_flag"])
+    }
+
+    /** El mismo electrical_event_id en el evento guardado, en la alerta y en las filas del CSV. */
+    @Test fun electricalEventIsTraceable() {
+        val e = ElectricalMonitoringEngine()
+        e.onReading(VoltageSource.ECU, "41 42 36 4C", 13.9, 0, VehicleSnapshot(rpm = 800.0))
+        val u = e.onReading(VoltageSource.ATRV, "16.3V", 16.3, 300, VehicleSnapshot(rpm = 800.0, speedKmh = 0.0, coolantC = 92.0))
+        val event = u.events.single()
+        val stored = event.toEntity(sessionId = 7)
+        assertEquals(event, e.alert)
+        assertEquals(event.id, stored.eventNo)
+        assertEquals(u.reading.sampleId, stored.sampleId)
+        assertEquals("16.3V", stored.raw)
+        assertEquals(92.0, stored.coolantC!!, 0.0)
+
+        // Filas cada 2 s mientras la alerta sigue vigente: todas citan el evento y la misma muestra ATRV.
+        val rows = listOf(2_000L, 4_000L).map { sample(92.0, 800.0, it).withElectrical(e.row(it)) }
+        val csv = CsvExporter.toCsv(rows, ZoneOffset.UTC)
+        for (i in 1..2) {
+            val c = columns(csv, i)
+            assertEquals(event.id.toString(), c["electrical_event_id"])
+            assertEquals("16.30", c["voltage_atrv_v"])
+            assertEquals(CsvExporter.timestamp(event.at, ZoneOffset.UTC), c["voltage_atrv_timestamp"])
+            assertEquals("HIGH_ISOLATED", c["voltage_flag"])
+        }
+        // La lectura siguiente vuelve a lo normal: la alerta se cierra y las filas dejan de citarla.
+        e.onReading(VoltageSource.ATRV, "13.9V", 13.9, 5_300, VehicleSnapshot(rpm = 800.0))
+        assertEquals(null, e.alert)
+        assertEquals(null, e.row(6_000).eventId)
     }
 }

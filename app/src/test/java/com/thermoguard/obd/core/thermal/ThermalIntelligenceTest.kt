@@ -125,6 +125,45 @@ class ThermalIntelligenceTest {
         assertTrue(d.fireNow)
     }
 
+    /** Viaje real del 5 de diciembre, 15:29: bajada de temperatura avanzando a 0-5 km/h. */
+    @Test fun recoveryAtFiveKmhOrLessIsLowSpeedAndNotAttributedToTheFan() {
+        val r = Run()
+        val crawl: (Int) -> Double = { k -> if (k % 3 == 0) 0.0 else 4.0 }
+        r.seg(60, 96.0, 96.0, crawl)
+        r.seg(60, 96.0, 100.0, crawl)
+        r.seg(40, 100.0, 95.0, crawl)
+        r.seg(30, 95.0, 98.0, crawl)
+        val e = r.closed.single()
+        assertEquals(RecoveryType.LOW_SPEED_THERMAL_RECOVERY, e.type)
+
+        // Desconexion 25 s despues de asentado el descenso (asi termino el viaje real): sigue siendo de baja
+        // velocidad, con calidad parcial y sin evidencia para el ventilador.
+        val cut = Run()
+        cut.seg(60, 96.0, 96.0, crawl); cut.seg(60, 96.0, 100.0, crawl); cut.seg(40, 100.0, 95.0, crawl); cut.seg(25, 95.0, 96.0, crawl)
+        val c = cut.intel.onInterruption()!!
+        assertEquals(RecoveryType.LOW_SPEED_THERMAL_RECOVERY, c.type)
+        assertEquals(SampleQuality.PARTIAL, c.quality)
+        assertTrue(VehicleThermalProfile.fanObservations(1, c, 105.0).isEmpty())
+        assertFalse(e.fan.inferred)
+        assertEquals(0, r.intel.insight.fanCycles)
+        assertEquals(1, r.intel.insight.counts.lowSpeed)
+
+        // A mas de 5 km/h ya no es de baja velocidad.
+        val m = Run()
+        val slow: (Int) -> Double = { 8.0 }
+        m.seg(60, 96.0, 96.0, slow); m.seg(60, 96.0, 100.0, slow); m.seg(40, 100.0, 95.0, slow); m.seg(30, 95.0, 98.0, slow)
+        assertNotEquals(RecoveryType.LOW_SPEED_THERMAL_RECOVERY, m.closed.single().type)
+    }
+
+    @Test fun persistentLowSpeedIsStopAndGoNotNormalDriving() {
+        val r = Run()
+        // Avance a paso de trafico, sin llegar a 15 km/h ni detenerse 20 s (antes salia NORMAL_DRIVING).
+        r.seg(90, 90.0, 90.0, { k -> 1.0 + (k % 6) }, rpm = 900.0) { 40.0 }
+        assertEquals(DrivingContext.STOP_AND_GO, r.intel.insight.context)
+        r.seg(90, 90.0, 90.0, { 50.0 }, rpm = 2000.0) { 40.0 }
+        assertEquals(DrivingContext.NORMAL_DRIVING, r.intel.insight.context)
+    }
+
     @Test fun predictionOnlyWithSustainedRiseAndStableContext() {
         val r = Run()
         r.seg(60, 98.0, 98.0, stopped)
@@ -189,6 +228,7 @@ class ThermalIntelligenceTest {
             prevT = t
             intel.onSample(VehicleInput(t, col(r, "coolant_temp_c"), col(r, "speed_kmh"), col(r, "rpm"), col(r, "engine_load_pct"))).closed?.let { closed += it }
         }
+        intel.onInterruption()?.let { closed += it } // fin del archivo: la app cierra igual al desconectar
         closed.forEach {
             println("REPLAY ${it.type} ${it.peakC}->${it.minC} ${it.durationSec}s vel=${it.avgSpeedKmh?.toInt()} detenido=${it.stoppedFraction} " +
                 "antes=${it.stoppedBeforePeakSec}s ctx=${it.context} calidad=${it.quality} ventilador=${it.fan.inferred}/${it.fan.evidence} ${it.fan.reasons}")

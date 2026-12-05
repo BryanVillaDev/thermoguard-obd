@@ -127,6 +127,7 @@ fun RecoveriesCard(state: MonitorState) {
         Row2("En movimiento", c.passive.toString())
         Row2("En ralentí (probable ventilador)", c.fan.toString())
         Row2("Mixtas", c.mixed.toString())
+        Row2("A baja velocidad (causa sin atribuir)", c.lowSpeed.toString())
         Row2("Indeterminadas", c.undetermined.toString())
         Row2("Mayor descenso", c.maxDropC?.let { "${f1(it)} °C" } ?: "--")
         Row2("Tiempo promedio de recuperación", c.avgDurationSec?.let(::secs) ?: "--")

@@ -12,7 +12,10 @@ object CsvExporter {
     const val HEADER =
         "timestamp,coolant_temp_c,rpm,speed_kmh,engine_load_pct,voltage_v,thermal_trend_c_min,thermal_state,data_quality,atf_temp_c,idle_total_s,idle_streak_s,distance_km,voltage_flag," +
             "driving_context,engine_running,idle_duration_s,thermal_trend_30s,thermal_trend_60s,thermal_recovery_type," +
-            "fan_cycle_inferred,fan_inference_evidence,fan_requested_duty_pct,predicted_temp_60s,thermal_anomaly"
+            "fan_cycle_inferred,fan_inference_evidence,fan_requested_duty_pct,predicted_temp_60s,thermal_anomaly," +
+            // v7: cada fuente de voltaje por separado. voltage_flag ya existia (columna 14) y se reutiliza: ver README.
+            "voltage_atrv_raw,voltage_atrv_v,voltage_atrv_timestamp,voltage_ecu_v,voltage_ecu_timestamp,voltage_delta_v," +
+            "voltage_source,voltage_age_ms,voltage_sample_id,electrical_event_id"
 
     fun toCsv(samples: List<SampleEntity>, zone: ZoneId = ZoneId.systemDefault()): String =
         buildString {
@@ -43,7 +46,17 @@ object CsvExporter {
                 append(s.fanEvidence?.takeIf { s.fanCycleInferred != null }?.let(::text).orEmpty()).append(',')
                 append(num(s.fanDutyPct, 0)).append(',')
                 append(num(s.predicted60, 1)).append(',')
-                append(flag(s.thermalAnomaly)).append('\n')
+                append(flag(s.thermalAnomaly)).append(',')
+                append(s.voltageAtrvRaw?.let(::text).orEmpty()).append(',')
+                append(num(s.voltageAtrvV, 2)).append(',')
+                append(s.voltageAtrvAt?.let { timestamp(it, zone) }.orEmpty()).append(',')
+                append(num(s.voltageEcuV, 3)).append(',')
+                append(s.voltageEcuAt?.let { timestamp(it, zone) }.orEmpty()).append(',')
+                append(num(s.voltageDeltaV, 3)).append(',')
+                append(s.voltageSource?.let(::text).orEmpty()).append(',')
+                append(s.voltageAgeMs?.toString().orEmpty()).append(',')
+                append(s.voltageSampleId?.toString().orEmpty()).append(',')
+                append(s.electricalEventId?.toString().orEmpty()).append('\n')
             }
         }
 

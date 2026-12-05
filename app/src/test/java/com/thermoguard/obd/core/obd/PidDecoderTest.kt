@@ -42,4 +42,46 @@ class PidDecoderTest {
         assertEquals(14.1, decode(Metric.ADAPTER_VOLTAGE, "14.1V\r\r")!!, 0.0)
         assertNull(decode(Metric.ADAPTER_VOLTAGE, "?\r\r"))
     }
+
+    @Test fun atrvStrictValid() {
+        fun p(vararg lines: String) = PidDecoder.parseAtrv(lines.toList())
+        assertEquals(12.6, p("12.6V")!!, 0.0)
+        assertEquals(14.1, p("14.10V")!!, 0.0)
+        assertEquals(9.0, p("9V")!!, 0.0)
+        assertEquals(13.9, p(" 13.9 V ")!!, 0.0)
+        // Alto pero posible: se acepta, se conserva como evidencia.
+        assertEquals(16.3, p("16.3V")!!, 0.0)
+        assertEquals(14.1, decode(Metric.ADAPTER_VOLTAGE, "ATRV\r14.1V\r\r>")!!, 0.0) // eco antes de ATE0
+    }
+
+    @Test fun atrvStrictRejectsGarbageUnitsAndTruncation() {
+        fun p(vararg lines: String) = PidDecoder.parseAtrv(lines.toList())
+        // Basura y respuestas de otro comando
+        assertNull(p("ELM327 v1.5"))
+        assertNull(p("41 05 7B"))
+        assertNull(p("OK"))
+        assertNull(p("12.6V", "41 0C 1A F8")) // respuesta corrida: dos lineas
+        assertNull(p())
+        // Unidades raras o formato ajeno
+        assertNull(p("12.6mV"))
+        assertNull(p("12.6A"))
+        assertNull(p("12,6V"))
+        assertNull(p("12.6v"))
+        assertNull(p("V12.6"))
+        assertNull(p("12.6VV"))
+        assertNull(p("1.2.6V"))
+        assertNull(p("126V"))
+        assertNull(p("12.645V"))
+        // Truncadas
+        assertNull(p("12.6"))
+        assertNull(p("12."))
+        assertNull(p("12.V"))
+        assertNull(p("V"))
+        assertNull(p("1"))
+        // Fuera de lo que el adaptador puede medir estando vivo
+        assertNull(p("0.0V"))
+        assertNull(p("5.9V"))
+        assertNull(p("30.1V"))
+        assertNull(p("99.9V"))
+    }
 }
