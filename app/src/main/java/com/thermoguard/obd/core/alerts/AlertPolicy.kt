@@ -93,7 +93,9 @@ class AlertPolicy(
             fire = true
             lastFiredAt = now
         }
-        val acked = now < ackUntil && level <= ackLevel
+        // El reconocimiento solo silencia el nivel reconocido: perder el dato despues de reconocer
+        // un critico es una condicion nueva y debe sonar.
+        val acked = now < ackUntil && level == ackLevel
         if (acked) fire = false
         current = AlertDecision(
             level = level,
