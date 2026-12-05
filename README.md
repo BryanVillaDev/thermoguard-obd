@@ -123,6 +123,26 @@ Un corte de Bluetooth de más de 5 minutos con el carro andando también cierra 
 - **Ajustes**: umbrales, sonido, vibración, voz, botones de prueba, pantalla encendida e instrucciones de batería.
 - **CSV**: en Historial, abre un viaje y usa "Compartir CSV" o "Guardar CSV". Columnas: `timestamp, coolant_temp_c, rpm, speed_kmh, engine_load_pct, voltage_v, thermal_trend_c_min, thermal_state, data_quality, atf_temp_c, idle_total_s, idle_streak_s, distance_km, voltage_flag` (vacío = sin dato).
 
+## App de taller (v0.1)
+
+`app-taller` es una segunda app, **ThermoGuard Taller** (nombre provisional), para que un taller escanee un vehículo antes y después de la prueba de ruta. Comparte el núcleo OBD con ThermoGuard y también es de solo lectura.
+
+- Orden de trabajo: número, placa, kilometraje, técnico y queja del cliente. Las órdenes se guardan solo en el teléfono.
+- Escaneo previo y posterior:
+  - VIN (`0902`) y año de modelo;
+  - nombre de la ECU (`090A`);
+  - testigo MIL y monitores de readiness (`0101`);
+  - códigos almacenados (`03`), pendientes (`07`) y permanentes (`0A`);
+  - freeze frame (modo 02) con valores decodificados;
+  - pruebas de monitores de modo 06 (solo CAN), con los valores crudos y si están dentro de su límite.
+- Comparación entre escaneos: códigos que aparecen o desaparecen, monitores que se completan y pruebas que cambian de resultado.
+- Informe en texto para compartir. El PDF, la prueba de ruta guiada y el registro multi-PID llegan en los pasos siguientes de `docs/specs/scanner-talleres-prueba-de-ruta.md`.
+- "Vehículo de demostración": un Mazda 3 2013 simulado para probar el flujo sin carro. Trae P0128 y P0171, el catalizador incompleto y una prueba de modo 06 fuera de límite; el segundo escaneo simula la ruta ya hecha.
+
+La lista blanca de comandos ahora admite los modos de lectura 02, 06, 09 y 0A. Siguen prohibidos el 04 (borrar códigos), el 08, el 2F y el 31.
+
+Módulos: `:core-obd` contiene el cliente ELM327, los decodificadores, el escáner de diagnóstico y el transporte Bluetooth. `:app` es ThermoGuard y `:app-taller` es la app de taller.
+
 ## Arquitectura
 
 Un solo módulo, MVVM con repositorios, sin Hilt.

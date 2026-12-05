@@ -180,17 +180,22 @@ class Elm327Client(
     companion object {
         const val DEFAULT_TIMEOUT_MS = 2000L
 
+        private fun isHex(ch: Char) = ch.isDigit() || ch in 'A'..'F'
+
         val ATF_HEADERS = listOf("7E1", "7E0")
 
         /**
-         * Lista blanca: configuracion AT de lectura, modos 01, 03 y 07, y un unico DID de modo 22 (lectura por
-         * identificador). Las cabeceras solo eligen a que modulo se pregunta. Nada de 04 (borrar), 2F ni 31.
+         * Lista blanca: configuracion AT de lectura, modos de lectura 01, 02 (freeze frame), 03, 06 (pruebas de
+         * monitores), 07, 09 (VIN, CALID, nombre de ECU) y 0A (permanentes), y un unico DID de modo 22. Las
+         * cabeceras solo eligen a que modulo se pregunta. Nada de 04 (borrar), 08, 2F ni 31 (ADR 0006).
          */
         fun isReadOnly(cmd: String): Boolean {
             val c = cmd.trim().uppercase().replace(" ", "")
             return c in setOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0", "ATRV", "ATDPN", "ATI",
                 "ATSH7DF", "ATSH7E0", "ATSH7E1", Metric.ATF_DID_COMMAND) ||
-                (c.startsWith("01") && c.length == 4) || c == "03" || c == "07"
+                (c.length == 4 && c.substring(0, 2) in setOf("01", "06", "09") && c.all(::isHex)) ||
+                (c.startsWith("02") && c.length == 6 && c.all(::isHex)) ||
+                c == "03" || c == "07" || c == "0A"
         }
     }
 }
