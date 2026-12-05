@@ -235,9 +235,10 @@ class MonitoringService : Service() {
                     else init.copy(error = (r as? ElmResponse.Error)?.error)
                 }
                 val supported = c.detectSupportedPids(init.firstBitmap)
-                MonitorRepository.update { it.copy(supportedPids = supported) }
+                val atfHeader = c.probeAtf()
+                MonitorRepository.update { it.copy(supportedPids = supported, atfHeader = atfHeader) }
                 setPhase(ConnectionPhase.ECU_ONLINE, "")
-                pollLoop(c, supported)
+                pollLoop(c, supported, atfHeader)
             } catch (e: IOException) {
                 // Desconexion fisica o fallo de socket: se reintenta.
             } catch (e: SecurityException) {
@@ -261,11 +262,12 @@ class MonitoringService : Service() {
         }
     }
 
-    private suspend fun pollLoop(c: Elm327Client, supported: Set<Int>) {
+    private suspend fun pollLoop(c: Elm327Client, supported: Set<Int>, atfHeader: String?) {
         val metrics = Metric.entries.filter {
             when (it) {
                 Metric.COOLANT -> true // siempre se intenta: si no responde, queda sin dato (nunca 0).
                 Metric.ADAPTER_VOLTAGE -> true
+                Metric.ATF_TEMP -> atfHeader != null
                 else -> it.pid in supported
             }
         }
@@ -283,7 +285,8 @@ class MonitoringService : Service() {
             val m = scheduler.next(now, c.avgLatencyMs)
             if (m == null) { delay(scheduler.msUntilNext(now, c.avgLatencyMs).coerceAtLeast(20)); continue }
             scheduler.markPolled(m, now)
-            val r = c.command(m.command, if (m == Metric.COOLANT) 1500 else 2000)
+            val r = if (m == Metric.ATF_TEMP && atfHeader != null) c.readDid(atfHeader, m.command)
+            else c.command(m.command, if (m == Metric.COOLANT) 1500 else 2000)
             val ts = System.currentTimeMillis()
             val v = PidDecoder.decodeResponse(m, r)
             val quality = when {
@@ -293,7 +296,7 @@ class MonitoringService : Service() {
             }
             val availability = when {
                 m == Metric.ADAPTER_VOLTAGE -> if (v != null) Availability.SUPPORTED else Availability.UNKNOWN
-                m.pid in supported -> Availability.SUPPORTED
+                m == Metric.ATF_TEMP || m.pid in supported -> Availability.SUPPORTED
                 else -> Availability.UNSUPPORTED
             }
             snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
@@ -306,10 +309,10 @@ class MonitoringService : Service() {
             // Un clon colgado deja el socket abierto pero no contesta: se fuerza la reconexion (ATZ de nuevo).
             timeouts = if (r is ElmResponse.Error && r.error == ElmError.TIMEOUT) timeouts + 1 else 0
             if (timeouts >= MAX_CONSECUTIVE_TIMEOUTS) throw IOException("El adaptador dejo de responder")
-            // ATRV lo contesta el adaptador, no la ECU: no cuenta para saber si la ECU responde.
-            val busDown = m != Metric.ADAPTER_VOLTAGE && r is ElmResponse.Error &&
+            // ATRV lo contesta el adaptador y el ATF un modulo aparte: no cuentan para saber si la ECU responde.
+            val busDown = m.isStandardPid && r is ElmResponse.Error &&
                 r.error in setOf(ElmError.UNABLE_TO_CONNECT, ElmError.CAN_ERROR, ElmError.BUS_ERROR)
-            busErrors = if (busDown) busErrors + 1 else if (v != null && m != Metric.ADAPTER_VOLTAGE) 0 else busErrors
+            busErrors = if (busDown) busErrors + 1 else if (v != null && m.isStandardPid) 0 else busErrors
             val phase = if (busErrors >= 3) ConnectionPhase.ECU_NO_RESPONSE else ConnectionPhase.ECU_ONLINE
             val snap = snapshot
             MonitorRepository.update {
@@ -412,6 +415,9 @@ class MonitoringService : Service() {
                 engineLoadPct = t.fresh(Metric.ENGINE_LOAD, now),
                 voltageV = t.fresh(Metric.ECU_VOLTAGE, now, 15_000) ?: t.fresh(Metric.ADAPTER_VOLTAGE, now, 15_000),
                 trendCPerMin = status.trendCPerMin,
+                atfC = t.fresh(Metric.ATF_TEMP, now, 15_000),
+                idleTotalSec = status.secondsIdleEngineOn,
+                idleStreakSec = status.idleStreakSec,
                 thermalState = status.state.name,
                 dataQuality = when {
                     status.lastValidAt == null -> "NO_DATA"

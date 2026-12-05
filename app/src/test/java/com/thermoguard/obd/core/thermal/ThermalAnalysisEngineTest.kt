@@ -101,6 +101,23 @@ class ThermalAnalysisEngineTest {
         assertTrue(s.secondsIdleEngineOn >= 34.0)
     }
 
+    @Test fun idleStreakMeasuresRiseSinceStopAndResetsWhenMoving() {
+        engine.onVehicleContext(40.0, 2000.0, 0)
+        engine.onCoolant(95.0, 0)
+        var s = engine.status
+        for (t in 1..60) {
+            engine.onVehicleContext(0.0, 750.0, t * 1000L)
+            s = engine.onCoolant(95.0 + 3.0 * t / 60, t * 1000L)
+        }
+        assertEquals(59.0, s.idleStreakSec, 1e-9)
+        assertEquals(3.0, s.idleStreakRiseC!!, 0.01)
+        engine.onVehicleContext(30.0, 1800.0, 61_000)
+        s = engine.onCoolant(97.0, 61_000)
+        assertEquals(0.0, s.idleStreakSec, 1e-9)
+        assertNull(s.idleStreakRiseC)
+        assertTrue(s.secondsIdleEngineOn >= 59.0)
+    }
+
     @Test fun noIdleAnomalyWhenMoving() {
         var s = engine.status
         for (t in 0..35) {

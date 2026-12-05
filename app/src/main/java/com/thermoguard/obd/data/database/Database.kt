@@ -48,6 +48,11 @@ data class SampleEntity(
     val trendCPerMin: Double?,
     val thermalState: String,
     val dataQuality: String,
+    /** v2. Temperatura del ATF (DID 1E1C); null si el carro no la entrega. */
+    val atfC: Double? = null,
+    /** v2. Segundos detenido con motor encendido: acumulado de la sesion y de la detencion actual. */
+    val idleTotalSec: Double? = null,
+    val idleStreakSec: Double? = null,
 )
 
 @Entity(
@@ -82,7 +87,7 @@ interface SessionDao {
     @Query("SELECT COUNT(*) FROM events WHERE sessionId = :id AND type = :type") suspend fun countEvents(id: Long, type: String): Int
 }
 
-@Database(entities = [SessionEntity::class, SampleEntity::class, EventEntity::class], version = 1, exportSchema = true)
+@Database(entities = [SessionEntity::class, SampleEntity::class, EventEntity::class], version = 2, exportSchema = true)
 abstract class ThermoGuardDatabase : RoomDatabase() {
     abstract fun sessions(): SessionDao
 
@@ -91,8 +96,17 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
 
         fun get(context: Context): ThermoGuardDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ThermoGuardDatabase::class.java, "thermoguard.db")
+                .addMigrations(MIGRATION_1_2)
                 .addCallback(closeOrphans)
                 .build().also { instance = it }
+        }
+
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE samples ADD COLUMN atfC REAL")
+                db.execSQL("ALTER TABLE samples ADD COLUMN idleTotalSec REAL")
+                db.execSQL("ALTER TABLE samples ADD COLUMN idleStreakSec REAL")
+            }
         }
 
         /**

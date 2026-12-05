@@ -102,6 +102,8 @@ fun DiagnosticsScreen() {
             Metric.entries.filter { it != Metric.ADAPTER_VOLTAGE }.forEachIndexed { i, m ->
                 val (label, color) = when {
                     supported == null -> "Sin detectar" to Tg.TextSecondary
+                    m == Metric.ATF_TEMP -> state.atfHeader?.let { h -> "Responde (${if (h == "7E1") "TCM" else "PCM"} $h)" to Tg.Teal }
+                        ?: ("No responde" to Tg.Orange)
                     m.pid in supported -> "Soportado" to Tg.Teal
                     else -> "No soportado" to Tg.Orange
                 }
@@ -114,6 +116,7 @@ fun DiagnosticsScreen() {
                 }
             }
             Spacer(Modifier.size(8.dp))
+            Note("La temperatura del ATF no es OBD-II estándar: se lee con el identificador 1E1C de Mazda (modo 22, solo lectura). Su fórmula no está confirmada para este modelo: compárala con un escáner antes de confiar en el número.")
             Note("El OBD-II genérico no informa las RPM del electroventilador, la presión ni el nivel de aceite, ni el nivel de refrigerante.")
         }
     }

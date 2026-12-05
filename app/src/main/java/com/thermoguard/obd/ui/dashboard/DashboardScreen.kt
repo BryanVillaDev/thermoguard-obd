@@ -324,6 +324,11 @@ private fun MetricsGrid(state: MonitorState, columns: Int) {
         { m -> MetricTile("Velocidad", value(Metric.SPEED, "%.0f"), "km/h", m, icon = TgIcon.SPEED) },
         { m -> MetricTile(vLabel, vValue, "V", m, sub = vSub, icon = TgIcon.VOLT) },
         { m -> MetricTile("Carga motor", value(Metric.ENGINE_LOAD, "%.0f"), "%", m, icon = TgIcon.LOAD) },
+        { m ->
+            val atf = if (state.supportedPids != null && state.atfHeader == null) "No disponible" else value(Metric.ATF_TEMP, "%.0f", 15_000)
+            MetricTile("Aceite caja (ATF)", atf, "°C", m, sub = "Sin verificar contra escáner", icon = TgIcon.THERMO)
+        },
+        { m -> IdleTile(status, m) },
     )
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         tiles.chunked(columns).forEach { row ->
@@ -333,6 +338,20 @@ private fun MetricsGrid(state: MonitorState, columns: Int) {
         }
     }
 }
+
+/** Detencion actual con motor encendido y cuanto subio el refrigerante en ella; abajo, el total del viaje. */
+@Composable
+private fun IdleTile(status: ThermalStatus, modifier: Modifier) {
+    val streak = status.idleStreakSec.toLong()
+    val rise = status.idleStreakRiseC
+    val sub = buildString {
+        if (streak > 0 && rise != null) append("%+.1f °C en esta detención · ".format(rise))
+        append("Total ${clock(status.secondsIdleEngineOn.toLong())}")
+    }
+    MetricTile("Ralentí", if (streak > 0) clock(streak) else "--", if (streak > 0) "min" else "", modifier, sub = sub, icon = TgIcon.STOP)
+}
+
+private fun clock(sec: Long): String = "%d:%02d".format(sec / 60, sec % 60)
 
 @Composable
 private fun TileFrame(label: String, icon: TgIcon?, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -554,7 +573,7 @@ fun StatusChip(text: String, color: Color) {
 @Composable
 fun MetricTile(label: String, value: String, unit: String, modifier: Modifier = Modifier, sub: String? = null, icon: TgIcon? = null) {
     TileFrame(label, icon, modifier) {
-        val numeric = value != "--" && value != "No soportado"
+        val numeric = value != "--" && value != "No soportado" && value != "No disponible"
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 value,

@@ -89,6 +89,10 @@ class SimulatedVehicle(
     val oilC: Double?
         get() = if (0x5C in supportedPids) modelCoolant() + 5 else null
 
+    /** ATF por el DID 1E1C del TCM: sigue al refrigerante unos grados por debajo. Sin DID en SECONDARY_UNSUPPORTED. */
+    val atfC: Double?
+        get() = if (scenario != SimScenario.SECONDARY_UNSUPPORTED && coolantResponds) modelCoolant() - 8 + noise(8, 0.5) else null
+
     /** Voltaje en el pin 16 del adaptador (ATRV): con la ECU muda se simula contacto sin motor. */
     val adapterVoltage: Double get() = if (ecuResponds) (14.1 + noise(7, 0.1)) else 12.4
 

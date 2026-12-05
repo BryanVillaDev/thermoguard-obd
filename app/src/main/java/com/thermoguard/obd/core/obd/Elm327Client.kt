@@ -27,8 +27,50 @@ class Elm327Client(
     @Volatile var lastRaw: String = ""
         private set
 
+    /** Protocolo CAN de 11 bits (6 u 8): el unico en el que se cambia la cabecera para leer el ATF. */
+    var is11BitCan: Boolean = false
+        private set
+
+    /** Quedo una cabecera fisica puesta (fallo al restaurar): se restaura antes del proximo comando. */
+    private var headerDirty = false
+
     @Throws(IOException::class)
     suspend fun command(cmd: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ElmResponse = mutex.withLock {
+        restoreHeaderIfNeeded()
+        exec(cmd, timeoutMs)
+    }
+
+    /**
+     * Lee un DID de modo 22 dirigido a [header] (7E0 o 7E1) y restaura la cabecera funcional 7DF,
+     * todo bajo el mismo lock para que ninguna consulta de modo 01 salga hacia el modulo equivocado.
+     */
+    @Throws(IOException::class)
+    suspend fun readDid(header: String, cmd: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ElmResponse = mutex.withLock {
+        check(is11BitCan) { "Cabeceras fisicas solo en CAN de 11 bits" }
+        restoreHeaderIfNeeded()
+        val h = exec("ATSH$header", timeoutMs)
+        if (h !is ElmResponse.Ok) return@withLock h
+        headerDirty = true
+        val r = exec(cmd, timeoutMs)
+        restoreHeaderIfNeeded()
+        r
+    }
+
+    /** Prueba el DID del ATF en el TCM (7E1) y luego en el PCM (7E0). Devuelve la cabecera que dio un valor valido. */
+    @Throws(IOException::class)
+    suspend fun probeAtf(): String? {
+        if (!is11BitCan) return null
+        for (h in ATF_HEADERS) {
+            if (PidDecoder.decodeResponse(Metric.ATF_TEMP, readDid(h, Metric.ATF_DID_COMMAND, 1500)) != null) return h
+        }
+        return null
+    }
+
+    private suspend fun restoreHeaderIfNeeded() {
+        if (headerDirty && exec("ATSH7DF", DEFAULT_TIMEOUT_MS) is ElmResponse.Ok) headerDirty = false
+    }
+
+    private suspend fun exec(cmd: String, timeoutMs: Long): ElmResponse {
         require(isReadOnly(cmd)) { "Comando no permitido (solo lectura): $cmd" }
         if (needsResync) resync()
         discardPending()
@@ -44,7 +86,7 @@ class Elm327Client(
             val elapsed = (clock() - start).toDouble()
             avgLatencyMs = avgLatencyMs * 0.8 + elapsed * 0.2
         }
-        Elm327Parser.parse(raw, cmd)
+        return Elm327Parser.parse(raw, cmd)
     }
 
     /**
@@ -66,6 +108,7 @@ class Elm327Client(
         if (proto is ElmResponse.Ok) {
             val p = proto.lines.first().uppercase().removePrefix("A")
             isCan = p.firstOrNull() in listOf('6', '7', '8', '9')
+            is11BitCan = p.firstOrNull() in listOf('6', '8')
         }
         return if (r is ElmResponse.Ok && Elm327Parser.payload(r.lines, 1, 0) != null) {
             InitResult(ecuResponded = true, firstBitmap = r)
@@ -137,10 +180,16 @@ class Elm327Client(
     companion object {
         const val DEFAULT_TIMEOUT_MS = 2000L
 
-        /** Lista blanca: configuracion AT de lectura y modos 01, 03 y 07. Nada de 04 (borrar) ni actuadores. */
+        val ATF_HEADERS = listOf("7E1", "7E0")
+
+        /**
+         * Lista blanca: configuracion AT de lectura, modos 01, 03 y 07, y un unico DID de modo 22 (lectura por
+         * identificador). Las cabeceras solo eligen a que modulo se pregunta. Nada de 04 (borrar), 2F ni 31.
+         */
         fun isReadOnly(cmd: String): Boolean {
             val c = cmd.trim().uppercase().replace(" ", "")
-            return c in setOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0", "ATRV", "ATDPN", "ATI") ||
+            return c in setOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0", "ATRV", "ATDPN", "ATI",
+                "ATSH7DF", "ATSH7E0", "ATSH7E1", Metric.ATF_DID_COMMAND) ||
                 (c.startsWith("01") && c.length == 4) || c == "03" || c == "07"
         }
     }

@@ -27,6 +27,9 @@ data class ThermalStatus(
     val secondsAboveWarning: Double = 0.0,
     val secondsAboveCritical: Double = 0.0,
     val secondsIdleEngineOn: Double = 0.0,
+    /** Detencion actual con motor encendido: duracion y cuanto subio el refrigerante desde que empezo. */
+    val idleStreakSec: Double = 0.0,
+    val idleStreakRiseC: Double? = null,
     val idleAvgC: Double? = null,
     val movingAvgC: Double? = null,
     val rapidRise: Boolean = false,
@@ -60,6 +63,7 @@ class ThermalAnalysisEngine(var config: ThermalConfig = ThermalConfig()) {
     private var movingSum = 0.0
     private var movingN = 0
     private var idleSince: Long? = null
+    private var idleStartC: Double? = null
     private var reachedWarm = false
 
     private var connected = true
@@ -72,7 +76,7 @@ class ThermalAnalysisEngine(var config: ThermalConfig = ThermalConfig()) {
     fun reset() {
         window.clear(); level = null; max = null; min = null; sum = 0.0; count = 0; smoothed = null
         lastValid = null; aboveElevated = 0.0; aboveWarning = 0.0; aboveCritical = 0.0
-        idleSeconds = 0.0; idleSum = 0.0; idleN = 0; movingSum = 0.0; movingN = 0; idleSince = null
+        idleSeconds = 0.0; idleSum = 0.0; idleN = 0; movingSum = 0.0; movingN = 0; idleSince = null; idleStartC = null
         reachedWarm = false; connected = true; speedKmh = null; rpm = null; status = ThermalStatus()
     }
 
@@ -85,7 +89,11 @@ class ThermalAnalysisEngine(var config: ThermalConfig = ThermalConfig()) {
     fun onVehicleContext(speedKmh: Double?, rpm: Double?, now: Long) {
         this.speedKmh = speedKmh
         this.rpm = rpm
+        val wasIdle = idleSince != null
         idleSince = if (isIdle()) (idleSince ?: now) else null
+        // Referencia de la subida: la ultima lectura fresca al detenerse (o la primera si no habia).
+        if (idleSince == null) idleStartC = null
+        else if (!wasIdle) idleStartC = lastValid?.takeIf { now - it.t <= config.staleAfterMs }?.c
     }
 
     /** Lectura de refrigerante. [celsius] null = lectura fallida (NO DATA, error...). */
@@ -101,6 +109,7 @@ class ThermalAnalysisEngine(var config: ThermalConfig = ThermalConfig()) {
         sum += celsius; count++
         smoothed = smoothed?.let { it * 0.7 + celsius * 0.3 } ?: celsius
         if (celsius >= config.stableFromC) reachedWarm = true
+        if (idleSince != null && idleStartC == null) idleStartC = celsius
         if (isIdle()) {
             idleSum += celsius; idleN++
         } else if ((speedKmh ?: 0.0) > config.idleMaxSpeedKmh) {
@@ -212,6 +221,8 @@ class ThermalAnalysisEngine(var config: ThermalConfig = ThermalConfig()) {
             secondsAboveWarning = aboveWarning,
             secondsAboveCritical = aboveCritical,
             secondsIdleEngineOn = idleSeconds,
+            idleStreakSec = idleFor / 1000.0,
+            idleStreakRiseC = if (idleSince != null && !stale && current != null) idleStartC?.let { current - it } else null,
             idleAvgC = if (idleN > 0) idleSum / idleN else null,
             movingAvgC = if (movingN > 0) movingSum / movingN else null,
             rapidRise = rapid,

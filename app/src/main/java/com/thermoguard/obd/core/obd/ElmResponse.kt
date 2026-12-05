@@ -59,8 +59,10 @@ object Elm327Parser {
      * PID de modo 01. Soporta espacios o no, varias ECUs (toma la primera valida) y lineas
      * de trama multiple "0: ..." de ISO-TP. Devuelve null si no hay respuesta valida.
      */
-    fun payload(lines: List<String>, mode: Int, pid: Int): IntArray? {
-        val header = intArrayOf(mode + 0x40, pid)
+    fun payload(lines: List<String>, mode: Int, pid: Int): IntArray? = payloadAfter(lines, intArrayOf(mode + 0x40, pid))
+
+    /** Bytes que siguen a [header] (p. ej. 62 1E 1C de un DID de modo 22) en la primera linea que lo tenga. */
+    fun payloadAfter(lines: List<String>, header: IntArray): IntArray? {
         for (bytes in lines.mapNotNull { hexBytes(it) }) {
             val idx = indexOf(bytes, header)
             if (idx >= 0) return bytes.copyOfRange(idx + header.size, bytes.size)

@@ -11,13 +11,23 @@ Nació para un **Mazda 3 2013 (BL, MZR 2.0, automático)** que se sobrecalentó 
 - Conexión real a ELM327 por Bluetooth Classic SPP (UUID `00001101-0000-1000-8000-00805F9B34FB`) con dispositivos ya emparejados, reconexión automática con backoff exponencial (1, 2, 4, 8, 16, 30 s) y diferencia entre "Bluetooth conectado" y "ECU respondiendo".
 - Inicialización `ATZ, ATE0, ATL0, ATS0, ATH0, ATSP0, 0100`, un comando a la vez esperando el prompt `>`, con timeouts, resincronización, manejo de eco, `SEARCHING...`, `NO DATA`, `STOPPED`, `UNABLE TO CONNECT`, `CAN ERROR`, `?` y respuestas parciales.
 - Detección de PIDs soportados por bitmaps (`0100`, `0120`, `0140`... solo si están soportados).
-- Telemetría: refrigerante (`0105`, prioridad máxima, cada 0,5 a 1 s), RPM (`010C`), velocidad (`010D`), carga (`0104`), voltaje ECU (`0142`), admisión (`010F`), aceite (`015C`, opcional) y `ATRV` como **voltaje del adaptador** (no de la ECU). El sondeo se adapta a la latencia real del adaptador y nunca inventa valores: `NO DATA` nunca se convierte en 0 °C.
+- Telemetría: refrigerante (`0105`, prioridad máxima, cada 0,5 a 1 s), RPM (`010C`), velocidad (`010D`), carga (`0104`), voltaje ECU (`0142`), admisión (`010F`), aceite (`015C`, opcional) y `ATRV` como **voltaje del adaptador** (no de la ECU). Además, si el carro la entrega, la **temperatura del aceite de la caja automática (ATF)** (ver abajo). El sondeo se adapta a la latencia real del adaptador y nunca inventa valores: `NO DATA` nunca se convierte en 0 °C.
 - Motor de análisis térmico (`ThermalAnalysisEngine`): actual, máxima, mínima, promedio, tendencia por regresión lineal (ventana de 45 s), tiempo sobre umbrales, diferencia ralentí vs movimiento, edad del dato, estados `WARMING_UP, STABLE, ELEVATED, WARNING, CRITICAL, SENSOR_UNAVAILABLE, CONNECTION_LOST`, histéresis de 2 °C, alerta crítica inmediata con la lectura cruda (el suavizado es solo para la gráfica), alerta por subida rápida y patrón sospechoso en ralentí.
 - Alertas desde el Foreground Service (no dependen de que la app esté visible): sonido en canal de alarma, vibración, notificación de prioridad alta, alarma repetitiva y voz (TextToSpeech offline si hay motor instalado) en estado crítico, alerta de pérdida de monitorización (dato desactualizado a los 5 s, pérdida a los 10 s). Cooldown con escalada inmediata y botón para reconocer la alarma sin borrar el estado visual.
 - Overlay flotante sobre Google Maps o Waze (`TYPE_APPLICATION_OVERLAY`), no enfocable, no táctil en modo conducción, arrastrable en modo configuración, con posición guardada.
 - Historial de viajes en Room (muestra cada 2 s), gráfica temperatura vs tiempo, detección de calentamientos durante detenciones y exportación CSV (Sharesheet o "Guardar como").
 - Lectura de códigos DTC almacenados (modo 03) y pendientes (modo 07) con descripciones locales de los códigos de refrigeración (P0115 a P0119, P0128, P0217, P0480, P0481, P0483).
 - Simulador con 10 escenarios y aceleración de tiempo, marcado en panel, overlay, notificaciones e historial. Nunca se activa solo cuando falla el Bluetooth.
+
+## Temperatura del ATF (caja automática)
+
+No es un PID OBD-II estándar. ThermoGuard prueba al conectar el identificador `1E1C` de Mazda/Ford con modo 22 (lectura por identificador, sin escritura), primero en el módulo de la caja (TCM, cabecera `7E1`) y luego en el del motor (PCM, `7E0`), y vuelve a la cabecera funcional `7DF` en la misma operación. Solo se intenta en CAN de 11 bits. En **Diagnóstico > Sensores disponibles** aparece si respondió y qué módulo lo hizo.
+
+En el Mazda 3 BL 2.0 automático (caja FS5A-EL) el manual de taller lista la TFT en el TCM, pero **el identificador y la fórmula `(A con signo × 256 + B) / 16` vienen de la comunidad y no están confirmados para este modelo**. Compara la lectura con un escáner (FORScan, IDS) antes de confiar en el número. El CSV guarda el ATF con 2 decimales: el valor crudo es `atf_temp_c × 16`, así se puede recalibrar sin volver a grabar.
+
+## Tiempo en ralentí
+
+El panel muestra la detención actual con motor encendido (velocidad ≤ 5 km/h y RPM > 300), cuánto subió el refrigerante desde que empezó y el total del viaje. El CSV trae `idle_total_s` (acumulado) e `idle_streak_s` (detención actual) en cada fila para correlacionarlos con la temperatura.
 
 ## Lo que OBD-II genérico no puede decir
 
@@ -83,11 +93,11 @@ Límites: no funciona tras "Forzar detención" hasta volver a abrir la app; requ
 
 ## Uso
 
-- **Panel**: medidor semicircular, temperatura actual, estado, máxima de la sesión, tendencia, RPM, velocidad, voltaje, carga, gráfica de 5 minutos, edad del dato y botón del overlay.
+- **Panel**: medidor semicircular, temperatura actual, estado, máxima de la sesión, tendencia, RPM, velocidad, voltaje, carga, ATF, ralentí, gráfica de 5 minutos, edad del dato y botón del overlay.
 - **Modo conducción**: solo temperatura, estado y tendencia en grande. No requiere interacción con el vehículo en movimiento.
 - **Overlay**: actívalo desde el panel. Para moverlo, activa "Modo configuración" en Ajustes, arrástralo y vuelve a modo conducción (no táctil).
 - **Ajustes**: umbrales, sonido, vibración, voz, botones de prueba, pantalla encendida e instrucciones de batería.
-- **CSV**: en Historial, abre un viaje y usa "Compartir CSV" o "Guardar CSV". Columnas: `timestamp, coolant_temp_c, rpm, speed_kmh, engine_load_pct, voltage_v, thermal_trend_c_min, thermal_state, data_quality`.
+- **CSV**: en Historial, abre un viaje y usa "Compartir CSV" o "Guardar CSV". Columnas: `timestamp, coolant_temp_c, rpm, speed_kmh, engine_load_pct, voltage_v, thermal_trend_c_min, thermal_state, data_quality, atf_temp_c, idle_total_s, idle_streak_s` (vacío = sin dato).
 
 ## Arquitectura
 

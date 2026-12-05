@@ -23,6 +23,7 @@ class MockObdTransport(private val vehicle: SimulatedVehicle) : ObdTransport {
     private var echo = true
     private var searched = false
     private var replies = 0
+    private var header = "7DF"
 
     override suspend fun open() {
         if (vehicle.isLinkDown) throw IOException("Simulated Bluetooth link down")
@@ -74,7 +75,7 @@ class MockObdTransport(private val vehicle: SimulatedVehicle) : ObdTransport {
         val latency = rnd.nextLong(30, 121)
         return when {
             cmd.isEmpty() -> "" to latency
-            cmd == "ATZ" -> { echo = true; searched = false; "\r\rELM327 v1.5" to 600L }
+            cmd == "ATZ" -> { echo = true; searched = false; header = "7DF"; "\r\rELM327 v1.5" to 600L }
             cmd == "ATI" -> "ELM327 v1.5" to latency
             cmd == "ATE0" -> { echo = false; "OK" to latency }
             cmd == "ATE1" -> { echo = true; "OK" to latency }
@@ -82,6 +83,9 @@ class MockObdTransport(private val vehicle: SimulatedVehicle) : ObdTransport {
             cmd in setOf("ATL0", "ATL1", "ATS0", "ATS1", "ATH0", "ATH1") -> "OK" to latency
             cmd == "ATRV" -> String.format(Locale.US, "%.1fV", vehicle.adapterVoltage) to latency
             cmd == "ATDPN" -> "A6" to latency
+            cmd.startsWith("ATSH") -> { header = cmd.removePrefix("ATSH"); "OK" to latency }
+            // El ATF solo lo contesta el TCM (7E1), como se espera en la caja FS5A-EL.
+            cmd == "221E1C" -> ecuOr(if (header == "7E1") vehicle.atfC?.let { "621E1C" + word(it * 16) } ?: "NO DATA" else "NO DATA") to latency
             cmd == "03" -> ecuOr(if (vehicle.storedDtcs.isEmpty()) "4300" else "43" + hex(vehicle.storedDtcs.size) + vehicle.storedDtcs.joinToString("") { dtcHex(it) }) to latency
             cmd == "07" -> ecuOr("4700") to latency
             cmd.length == 4 && cmd.startsWith("01") && cmd.substring(2).toIntOrNull(16) != null -> {

@@ -1,6 +1,6 @@
 package com.thermoguard.obd.core.obd
 
-/** Metricas leidas. Solo modo 01 (lectura). Nunca se envian comandos de control. */
+/** Metricas leidas. Modo 01 y un DID de lectura de modo 22. Nunca se envian comandos de control. */
 enum class Metric(
     val pid: Int,
     val label: String,
@@ -17,9 +17,26 @@ enum class Metric(
     OIL_TEMP(0x5C, "Temp. aceite", "°C", 8000),
 
     /** Voltaje medido por el adaptador en su pin 16 (ATRV), no por la ECU. */
-    ADAPTER_VOLTAGE(-1, "Voltaje adaptador", "V", 5000);
+    ADAPTER_VOLTAGE(-1, "Voltaje adaptador", "V", 5000),
 
-    val command: String get() = if (this == ADAPTER_VOLTAGE) "ATRV" else "01%02X".format(pid)
+    /**
+     * Temperatura del aceite de la caja automatica (ATF): DID 1E1C de Mazda/Ford por modo 22, con la
+     * cabecera del modulo que conteste (TCM 7E1 o PCM 7E0). No es OBD-II estandar: se sondea al conectar.
+     */
+    ATF_TEMP(-2, "Temp. ATF", "°C", 5000);
+
+    val command: String get() = when (this) {
+        ADAPTER_VOLTAGE -> "ATRV"
+        ATF_TEMP -> ATF_DID_COMMAND
+        else -> "01%02X".format(pid)
+    }
+
+    /** Fuera del modo 01: no aparece en los bitmaps de PIDs soportados. */
+    val isStandardPid: Boolean get() = pid >= 0
+
+    companion object {
+        const val ATF_DID_COMMAND = "221E1C"
+    }
 }
 
 object PidDecoder {
@@ -34,6 +51,9 @@ object PidDecoder {
             Metric.ENGINE_LOAD -> if (need(1)) d[0] * 100.0 / 255.0 else null
             Metric.ECU_VOLTAGE -> if (need(2)) (256.0 * d[0] + d[1]) / 1000.0 else null
             Metric.ADAPTER_VOLTAGE -> null
+            // shortcut: formula comunitaria (SIGNED(A)*256+B)/16 sin confirmar en el BL; el CSV guarda 2 decimales
+            // para recuperar el crudo (valor*16) y recalibrar con una lectura de referencia.
+            Metric.ATF_TEMP -> if (need(2)) (((d[0].toByte().toInt()) * 256 + d[1]) / 16.0).takeIf { it in -40.0..160.0 } else null
         }
     }
 
@@ -41,7 +61,8 @@ object PidDecoder {
     fun decodeResponse(metric: Metric, response: ElmResponse): Double? {
         if (response !is ElmResponse.Ok) return null
         if (metric == Metric.ADAPTER_VOLTAGE) return parseAtrv(response.lines)
-        val payload = Elm327Parser.payload(response.lines, 0x01, metric.pid) ?: return null
+        val payload = (if (metric == Metric.ATF_TEMP) Elm327Parser.payloadAfter(response.lines, intArrayOf(0x62, 0x1E, 0x1C))
+        else Elm327Parser.payload(response.lines, 0x01, metric.pid)) ?: return null
         return decode(metric, payload)
     }
 

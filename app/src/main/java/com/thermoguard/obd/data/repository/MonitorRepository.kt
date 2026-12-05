@@ -42,6 +42,8 @@ data class MonitorState(
     val nextRetryAt: Long? = null,
     /** null = aun no detectados. */
     val supportedPids: Set<Int>? = null,
+    /** Cabecera del modulo que contesto el DID del ATF (7E1 TCM, 7E0 PCM); null = no disponible o sin sondear. */
+    val atfHeader: String? = null,
     val telemetry: TelemetrySnapshot = TelemetrySnapshot(),
     val thermal: ThermalStatus = ThermalStatus(),
     val alert: AlertDecision = AlertDecision(),
