@@ -20,3 +20,21 @@ fun SampleEntity.withElectrical(r: ElectricalRow) = copy(
     voltageEcuV = r.ecuV, voltageEcuAt = r.ecuAt, voltageDeltaV = r.deltaV,
     voltageSource = r.source?.csv, voltageAgeMs = r.ageMs, voltageSampleId = r.sampleId, electricalEventId = r.eventId,
 )
+
+/**
+ * Columnas experimentales de la fila (v8): el valor original de la PCM con su trama y su antiguedad. Despues de
+ * [com.thermoguard.obd.core.fan.FanDemand.LOST_MS] (o 10 s para GEN_V y GEN_FC) la celda queda vacia: nunca un valor viejo como actual.
+ */
+fun SampleEntity.withExperimental(e: com.thermoguard.obd.core.fan.ExperimentalSnapshot, now: Long, correlationId: Long?): SampleEntity {
+    val lost = com.thermoguard.obd.core.fan.FanDemand.LOST_MS
+    val stale = com.thermoguard.obd.core.fan.FanDemand.STALE_MS
+    val fanAge = e.fanAt?.let { now - it }?.takeIf { it <= lost }
+    val acAge = e.acAt?.let { now - it }?.takeIf { it <= lost }
+    return copy(
+        fanDutyPct = e.fanPct.takeIf { fanAge != null }, fanDutyRawHex = e.fanRaw.takeIf { fanAge != null }, fanDutyAgeMs = fanAge,
+        acState = e.acValue?.toInt().takeIf { acAge != null }, acStateRawHex = e.acRaw.takeIf { acAge != null },
+        genVPcm = e.genV.takeIf { e.genVAt?.let { now - it <= stale } == true },
+        genFcPct = e.genFcPct.takeIf { e.genFcAt?.let { now - it <= stale } == true },
+        correlationEventId = correlationId,
+    )
+}

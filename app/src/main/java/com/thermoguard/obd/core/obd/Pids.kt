@@ -26,13 +26,36 @@ enum class Metric(
      * Temperatura del aceite de la caja automatica (ATF): DID 1E1C de Mazda/Ford por modo 22, con la
      * cabecera del modulo que conteste (TCM 7E1 o PCM 7E0). No es OBD-II estandar: se sondea al conectar.
      */
-    ATF_TEMP(-2, "Temp. ATF", "°C", 5000);
+    ATF_TEMP(-2, "Temp. ATF", "°C", 5000),
+
+    /**
+     * Demanda de la PCM al electroventilador (DID 03B9, 7E0 a 7E8). Experimental: solo entra al sondeo si
+     * respondio positivo en esta conexion y nunca decide alertas ni el estado termico.
+     */
+    FAN_DUTY(-3, "Demanda electroventilador (PCM)", "%", 2500),
+
+    /** Estado del compresor del A/C segun OBDb (DID 099B, byte A: 0 apagado, 1 encendido). Experimental. */
+    AC_STATE(-4, "Compresor A/C", "", 3000);
 
     val command: String get() = when (this) {
         ADAPTER_VOLTAGE -> "ATRV"
         ATF_TEMP -> ATF_DID_COMMAND
+        FAN_DUTY, AC_STATE -> "22%04X".format(experimentalDid!!)
         else -> "01%02X".format(pid)
     }
+
+    /** DID de modo 22 en la PCM (7E0) de las metricas experimentales; null en el resto. */
+    val experimentalDid: Int? get() = when (this) {
+        FAN_DUTY -> 0x03B9
+        AC_STATE -> 0x099B
+        else -> null
+    }
+
+    /** Bytes de datos exactos tras 62 DIDhi DIDlo. */
+    val experimentalDataBytes: Int get() = if (this == FAN_DUTY) 2 else 1
+
+    /** Varios comandos por lectura (ATSH, consulta y restauracion de 7DF): ocupa mas el adaptador. */
+    val multiCommand: Boolean get() = this == ATF_TEMP || experimentalDid != null
 
     /** Fuera del modo 01: no aparece en los bitmaps de PIDs soportados. */
     val isStandardPid: Boolean get() = pid >= 0
@@ -59,6 +82,9 @@ object PidDecoder {
             // shortcut: formula comunitaria (SIGNED(A)*256+B)/16 sin confirmar en el BL; el CSV guarda 2 decimales
             // para recuperar el crudo (valor*16) y recalibrar con una lectura de referencia.
             Metric.ATF_TEMP -> if (need(2)) (((d[0].toByte().toInt()) * 256 + d[1]) / 16.0).takeIf { it in -40.0..160.0 } else null
+            // OBDb MAZDA3_COOLING_FAN_DUTY: uint16BE x 40 / 13107. Sin tope: mas de 100 % se conserva y se marca.
+            Metric.FAN_DUTY -> if (need(2)) (d[0] * 256 + d[1]) * 40.0 / 13107.0 else null
+            Metric.AC_STATE -> if (need(1)) d[0].toDouble() else null
         }
     }
 
@@ -66,6 +92,7 @@ object PidDecoder {
     fun decodeResponse(metric: Metric, response: ElmResponse): Double? {
         if (response !is ElmResponse.Ok) return null
         if (metric == Metric.ADAPTER_VOLTAGE) return parseAtrv(response.lines)
+        if (metric.experimentalDid != null) return ExperimentalDid.payload(metric, response)?.let { decode(metric, it) }
         // Con el motor en marcha varios modulos contestan 0131, cada uno con su propio contador y en orden
         // variable: se toma siempre el mayor para no saltar de una serie a otra.
         if (metric == Metric.DISTANCE_SINCE_CLEAR) {

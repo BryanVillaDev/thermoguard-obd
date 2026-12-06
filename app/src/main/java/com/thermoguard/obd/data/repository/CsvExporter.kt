@@ -15,7 +15,9 @@ object CsvExporter {
             "fan_cycle_inferred,fan_inference_evidence,fan_requested_duty_pct,predicted_temp_60s,thermal_anomaly," +
             // v7: cada fuente de voltaje por separado. voltage_flag ya existia (columna 14) y se reutiliza: ver README.
             "voltage_atrv_raw,voltage_atrv_v,voltage_atrv_timestamp,voltage_ecu_v,voltage_ecu_timestamp,voltage_delta_v," +
-            "voltage_source,voltage_age_ms,voltage_sample_id,electrical_event_id"
+            "voltage_source,voltage_age_ms,voltage_sample_id,electrical_event_id," +
+            // v8: lecturas experimentales de la PCM (sin validar) y coincidencias en el tiempo. Al final, sin reordenar.
+            "fan_duty_raw_hex,fan_duty_age_ms,ac_state,ac_state_raw_hex,gen_v_pcm,gen_fc_pct,correlation_event_id"
 
     fun toCsv(samples: List<SampleEntity>, zone: ZoneId = ZoneId.systemDefault()): String =
         buildString {
@@ -44,7 +46,8 @@ object CsvExporter {
                 append(s.recoveryType?.let(::text).orEmpty()).append(',')
                 append(flag(s.fanCycleInferred)).append(',')
                 append(s.fanEvidence?.takeIf { s.fanCycleInferred != null }?.let(::text).orEmpty()).append(',')
-                append(num(s.fanDutyPct, 0)).append(',')
+                // Valor original de la PCM (puede pasar de 100 %): nunca se recorta.
+                append(num(s.fanDutyPct, 2)).append(',')
                 append(num(s.predicted60, 1)).append(',')
                 append(flag(s.thermalAnomaly)).append(',')
                 append(s.voltageAtrvRaw?.let(::text).orEmpty()).append(',')
@@ -56,7 +59,14 @@ object CsvExporter {
                 append(s.voltageSource?.let(::text).orEmpty()).append(',')
                 append(s.voltageAgeMs?.toString().orEmpty()).append(',')
                 append(s.voltageSampleId?.toString().orEmpty()).append(',')
-                append(s.electricalEventId?.toString().orEmpty()).append('\n')
+                append(s.electricalEventId?.toString().orEmpty()).append(',')
+                append(s.fanDutyRawHex?.let(::text).orEmpty()).append(',')
+                append(s.fanDutyAgeMs?.toString().orEmpty()).append(',')
+                append(s.acState?.toString().orEmpty()).append(',')
+                append(s.acStateRawHex?.let(::text).orEmpty()).append(',')
+                append(num(s.genVPcm, 3)).append(',')
+                append(num(s.genFcPct, 1)).append(',')
+                append(s.correlationEventId?.toString().orEmpty()).append('\n')
             }
         }
 

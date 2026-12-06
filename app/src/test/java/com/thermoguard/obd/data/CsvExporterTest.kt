@@ -31,7 +31,8 @@ class CsvExporterTest {
                 "driving_context,engine_running,idle_duration_s,thermal_trend_30s,thermal_trend_60s,thermal_recovery_type," +
                 "fan_cycle_inferred,fan_inference_evidence,fan_requested_duty_pct,predicted_temp_60s,thermal_anomaly," +
                 "voltage_atrv_raw,voltage_atrv_v,voltage_atrv_timestamp,voltage_ecu_v,voltage_ecu_timestamp,voltage_delta_v," +
-                "voltage_source,voltage_age_ms,voltage_sample_id,electrical_event_id",
+                "voltage_source,voltage_age_ms,voltage_sample_id,electrical_event_id," +
+                "fan_duty_raw_hex,fan_duty_age_ms,ac_state,ac_state_raw_hex,gen_v_pcm,gen_fc_pct,correlation_event_id",
             first,
         )
     }
@@ -41,7 +42,7 @@ class CsvExporterTest {
         Locale.setDefault(Locale.forLanguageTag("es-CO")) // usa coma decimal; el CSV no debe
         try {
             val row = CsvExporter.toCsv(listOf(sample(null, 812.0)), ZoneOffset.ofHours(-5)).lines()[1]
-            assertEquals("1969-12-31T19:00:00-05:00,,812,,35.3,14.10,0.50,NORMAL,OK,,,,,,,,,,,,,,,,,,,,,,,,,,", row)
+            assertEquals("1969-12-31T19:00:00-05:00,,812,,35.3,14.10,0.50,NORMAL,OK,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,", row)
         } finally {
             Locale.setDefault(previous)
         }
@@ -51,7 +52,7 @@ class CsvExporterTest {
         val row = CsvExporter.toCsv(listOf(sample(98.5, null)), ZoneOffset.UTC).lines()[1].split(',')
         assertEquals("98.5", row[1])
         assertEquals("", row[2])
-        assertEquals(35, row.size)
+        assertEquals(42, row.size)
     }
 
     @Test fun electricalColumnsKeepEachSourceApart() {
@@ -108,5 +109,25 @@ class CsvExporterTest {
         e.onReading(VoltageSource.ATRV, "13.9V", 13.9, 5_300, VehicleSnapshot(rpm = 800.0))
         assertEquals(null, e.alert)
         assertEquals(null, e.row(6_000).eventId)
+    }
+
+    /** v8: la demanda va con su valor original (sin tope) y la trama; vacio sin dato, nunca 0. */
+    @Test fun experimentalColumnsKeepOriginalValues() {
+        val row = sample(92.0, 800.0, 2_000).copy(
+            fanDutyPct = 123.4567, fanDutyRawHex = "6203B9C0E5", fanDutyAgeMs = 1_200, acState = 1, acStateRawHex = "62099B01",
+            genVPcm = 12.625, genFcPct = 64.9, correlationEventId = 3,
+        )
+        val c = columns(CsvExporter.toCsv(listOf(row), ZoneOffset.UTC), 1)
+        assertEquals("123.46", c["fan_requested_duty_pct"])
+        assertEquals("6203B9C0E5", c["fan_duty_raw_hex"])
+        assertEquals("1200", c["fan_duty_age_ms"])
+        assertEquals("1", c["ac_state"])
+        assertEquals("62099B01", c["ac_state_raw_hex"])
+        assertEquals("12.625", c["gen_v_pcm"])
+        assertEquals("64.9", c["gen_fc_pct"])
+        assertEquals("3", c["correlation_event_id"])
+        val empty = columns(CsvExporter.toCsv(listOf(sample(92.0, 800.0)), ZoneOffset.UTC), 1)
+        listOf("fan_requested_duty_pct", "fan_duty_raw_hex", "fan_duty_age_ms", "ac_state", "ac_state_raw_hex", "gen_v_pcm", "gen_fc_pct", "correlation_event_id")
+            .forEach { assertEquals(it, "", empty[it]) }
     }
 }

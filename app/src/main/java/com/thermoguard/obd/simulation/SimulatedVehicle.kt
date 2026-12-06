@@ -104,6 +104,20 @@ class SimulatedVehicle(
     val atfC: Double?
         get() = if (scenario != SimScenario.SECONDARY_UNSUPPORTED && coolantResponds) modelCoolant() - 8 + noise(8, 0.5) else null
 
+    /**
+     * Demanda del electroventilador (DID 03B9) y compresor del A/C (099B): solo en los escenarios del ventilador.
+     * En el resto la PCM los rechaza (7F 22 31), como antes. Valores de demostracion, no de un Mazda real.
+     */
+    val fanDutyPct: Double?
+        get() = when (scenario) {
+            SimScenario.FAN_CYCLING_OK -> if (realSec % FAN_PERIOD_SEC >= FAN_RISE_SEC) 64.0 else 0.0
+            SimScenario.FAN_FAILURE -> if (realSec < 3 * FAN_PERIOD_SEC && realSec % FAN_PERIOD_SEC >= FAN_RISE_SEC) 64.0 else 0.0
+            else -> null
+        }
+
+    /** A/C: alterna cada 60 s reales en FAN_CYCLING_OK. */
+    val acOn: Boolean? get() = if (scenario == SimScenario.FAN_CYCLING_OK) (realSec / 60).toInt() % 2 == 1 else null
+
     /** Voltaje en el pin 16 del adaptador (ATRV): con la ECU muda se simula contacto sin motor. */
     val adapterVoltage: Double get() = if (ecuResponds) (14.1 + noise(7, 0.1)) else 12.4
 

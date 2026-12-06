@@ -183,7 +183,7 @@ class LabClassifierTest {
         assertTrue(c.outsideBlGeneration)
         assertFalse(cand("PCM_16E9").outsideBlGeneration)
         assertEquals("7E1", cand("TCM_1E1C").ecu.requestHeader)
-        assertEquals(12, MazdaLabCatalog.candidates.size)
+        assertEquals(18, MazdaLabCatalog.candidates.size)
     }
 
     @Test fun retryOnlyOnceAndOnlyOnTimeout() = kotlinx.coroutines.test.runTest {

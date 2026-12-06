@@ -114,7 +114,7 @@ fun FanCard(state: MonitorState) {
         } else {
             Text("Aprendiendo comportamiento térmico", color = TgYellow, style = MaterialTheme.typography.bodyMedium)
         }
-        Note("Orden de la PCM (FAN DUTY): no disponible, sin PID verificado para este vehículo.")
+        Note("Orden de la PCM (FAN DUTY): experimental y sin validar, en la tarjeta bajo el instrumento; no confirma que el ventilador gire.")
         Note("Funcionamiento físico: no confirmable con OBD-II genérico. Los ciclos se infieren por temperatura.")
     }
 }

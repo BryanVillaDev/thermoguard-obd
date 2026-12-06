@@ -364,7 +364,7 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
             ElectricalFlag.LOW_VOLTAGE -> if (previous != s.flag) emit(ElectricalEventType.LOW_VOLTAGE_SUSTAINED,
                 if (engineState == EngineState.RUNNING) ElectricalSeverity.WARNING else ElectricalSeverity.ADVISORY, s.low,
                 "${s.low} lecturas independientes seguidas bajo ${fmt(lowLimit!!)} con ${engineState.label.lowercase()}: $value.$ctx " +
-                    "No se atribuye al electroventilador: su orden no se puede leer en este vehículo.")
+                    "No se atribuye al electroventilador: su orden de la PCM, si se lee, es experimental y sin validar.")
             else -> {}
         }
     }
@@ -392,12 +392,17 @@ class ElectricalMonitoringEngine(val config: ElectricalConfig = ElectricalConfig
         s.drop = if (base != null && v <= base - config.idleDropV) s.drop + 1 else 0
         if (s.drop >= config.confirmReadings && s.flag == ElectricalFlag.OK) s.flag = ElectricalFlag.IDLE_VOLTAGE_DROP
         if (s.drop == config.confirmReadings) {
+            lastIdleBaselineV = base
             emit(ElectricalEventType.IDLE_VOLTAGE_DROP, ElectricalSeverity.INFO, s.drop,
                 "Caída de ${fmt(base!! - v)} en ralentí: ${fmt(v)} (${r.source.label}, muestra #${r.sampleId}) frente a ${fmt(base)} " +
                     "de mediana en los últimos ${config.idleBaselineMs / 1000} s. Puede ser el electroventilador, el aire acondicionado " +
                     "u otra carga: no se atribuye a ninguno.")
         }
     }
+
+    /** Mediana en ralenti que uso la ultima IDLE_VOLTAGE_DROP (la linea base para saber cuando se recupera). */
+    var lastIdleBaselineV: Double? = null
+        private set
 
     /** Caidas de voltaje en ralenti registradas entre [from] y [to], para cruzarlas con las recuperaciones termicas. */
     fun idleDropsBetween(from: Long, to: Long): List<ElectricalEvent> = idleDrops.filter { it.at in from..to }

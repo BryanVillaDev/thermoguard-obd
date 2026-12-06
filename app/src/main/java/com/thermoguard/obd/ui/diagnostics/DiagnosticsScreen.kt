@@ -114,6 +114,11 @@ fun DiagnosticsScreen() {
                     supported == null -> "Sin detectar" to Tg.TextSecondary
                     m == Metric.ATF_TEMP -> state.atfHeader?.let { h -> "Responde (${if (h == "7E1") "TCM" else "PCM"} $h)" to Tg.Teal }
                         ?: ("No responde" to Tg.Orange)
+                    m.experimentalDid != null -> when (if (m == Metric.FAN_DUTY) state.experimental.fanStatus else state.experimental.acStatus) {
+                        com.thermoguard.obd.core.obd.ExperimentalGate.Status.ACTIVE -> "Responde (PCM 7E0, experimental)" to Tg.Teal
+                        com.thermoguard.obd.core.obd.ExperimentalGate.Status.NO_READING -> "Sin lectura de la PCM" to Tg.Orange
+                        com.thermoguard.obd.core.obd.ExperimentalGate.Status.NOT_PROBED -> "Sin probar" to Tg.TextSecondary
+                    }
                     m.pid in supported -> "Soportado" to Tg.Teal
                     else -> "No soportado" to Tg.Orange
                 }

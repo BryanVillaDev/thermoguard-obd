@@ -1,12 +1,20 @@
 package com.thermoguard.obd.overlay
 
 import com.thermoguard.obd.alerts.Notifications
+import androidx.compose.ui.graphics.toArgb
 import com.thermoguard.obd.core.alerts.AlertLevel
+import com.thermoguard.obd.core.fan.AcLook
+import com.thermoguard.obd.core.fan.FanDemand
+import com.thermoguard.obd.core.fan.FanLook
 import com.thermoguard.obd.core.obd.Metric
 import com.thermoguard.obd.core.telemetry.Availability
 import com.thermoguard.obd.core.thermal.DrivingContext
 import com.thermoguard.obd.core.thermal.ThermalState
 import com.thermoguard.obd.data.repository.MonitorState
+import com.thermoguard.obd.ui.theme.TgBlue
+import com.thermoguard.obd.ui.theme.TgTeal
+import com.thermoguard.obd.ui.theme.TgTextSecondary
+import com.thermoguard.obd.ui.theme.TgYellow
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -19,12 +27,16 @@ enum class OverlayItem(val label: String) {
     SPEED("Velocidad"),
     RPM("RPM"),
     TRIP_KM("Km del viaje"),
-    ECU_LINK("Conexión ECU");
+    ECU_LINK("Conexión ECU"),
+    FAN_DUTY("Electroventilador (demanda PCM)"),
+    AC_STATE("Compresor A/C");
 
     companion object {
+        /** Los experimentales no van por defecto: los activa el usuario. */
         val DEFAULTS = setOf(STATE, TREND, SPEED, ECU_LINK)
         val TEMPERATURE = listOf(STATE, TREND, SESSION_MAX, DATA_AGE)
         val VEHICLE = listOf(SPEED, RPM, TRIP_KM, ECU_LINK)
+        val EXPERIMENTAL = listOf(FAN_DUTY, AC_STATE)
 
         /** Nombres guardados a enum; los desconocidos (versiones viejas o futuras) se ignoran. */
         fun parse(names: Set<String>): Set<OverlayItem> = names.mapNotNull { n -> entries.find { it.name == n } }.toSet()
@@ -39,6 +51,14 @@ enum class OverlaySize(val label: String, val scale: Float) {
 
 data class OverlayCell(val label: String, val value: String)
 
+enum class OverlayGlyph { FAN, SNOW }
+
+/**
+ * Fila experimental: icono, valor y etiqueta corta. [spin] 0..1 (limitado a 100 %): solo el ventilador gira, y
+ * solo con demanda y dato fresco. [dashed]: aro punteado (desconocido).
+ */
+data class OverlayRow(val glyph: OverlayGlyph, val value: String, val label: String, val color: Int, val spin: Float = 0f, val dashed: Boolean = false)
+
 /** Lo que dibuja el indicador (overlay real y vista previa). Se calcula fuera del hilo principal. */
 data class OverlayModel(
     val temp: String,
@@ -51,6 +71,7 @@ data class OverlayModel(
     val sim: Boolean,
     val critical: Boolean,
     val cells: List<OverlayCell>,
+    val rows: List<OverlayRow> = emptyList(),
 ) {
     companion object {
         private val ES = Locale("es", "CO")
@@ -84,6 +105,23 @@ data class OverlayModel(
                     add(OverlayCell("DATO", if (age < 60_000) "${age / 1000} s" else ">1 min"))
                 }
             }
+            val rows = buildList {
+                if (OverlayItem.FAN_DUTY in items) {
+                    val v = FanDemand.view(s.experimental, s.now, s.ecuOnline && s.running)
+                    val color = when (v.look) {
+                        FanLook.ACTIVE -> TgTeal.toArgb()
+                        FanLook.STALE -> TgYellow.toArgb()
+                        else -> TgTextSecondary.toArgb()
+                    }
+                    val unknown = v.look == FanLook.UNKNOWN || v.look == FanLook.NO_READING
+                    add(OverlayRow(OverlayGlyph.FAN, if (unknown) "?" else v.valueText, if (v.outOfRange) "VENT. FUERA RANGO" else "VENT. PCM", color, v.spin, unknown))
+                }
+                if (OverlayItem.AC_STATE in items) {
+                    val ac = FanDemand.ac(s.experimental, s.now, s.ecuOnline && s.running)
+                    add(OverlayRow(OverlayGlyph.SNOW, when (ac) { AcLook.ON -> "ON"; AcLook.OFF -> "OFF"; AcLook.UNKNOWN -> "?" }, "COMPRESOR A/C",
+                        if (ac == AcLook.ON) TgBlue.toArgb() else TgTextSecondary.toArgb()))
+                }
+            }
             return OverlayModel(
                 temp = if (noData) "--°" else "${c!!.roundToInt()}°",
                 label = label.takeIf { OverlayItem.STATE in items },
@@ -98,6 +136,7 @@ data class OverlayModel(
                 sim = s.simulated,
                 critical = s.alert.level == AlertLevel.CRITICAL,
                 cells = cells,
+                rows = rows,
             )
         }
 

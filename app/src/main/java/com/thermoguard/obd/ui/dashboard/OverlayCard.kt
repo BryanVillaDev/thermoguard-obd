@@ -81,6 +81,8 @@ fun OverlayControls(vm: DashboardViewModel, settings: AppSettings, permissionMis
 
         ItemChips("Temperatura", OverlayItem.TEMPERATURE, settings.overlayItems, vm)
         ItemChips("Vehículo", OverlayItem.VEHICLE, settings.overlayItems, vm)
+        ItemChips("Experimental", OverlayItem.EXPERIMENTAL, settings.overlayItems, vm)
+        SecondaryText("Demanda de la PCM al electroventilador y compresor del A/C: lecturas experimentales sin validar, solo si la PCM respondió.")
 
         Text("Tamaño", style = MaterialTheme.typography.titleSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

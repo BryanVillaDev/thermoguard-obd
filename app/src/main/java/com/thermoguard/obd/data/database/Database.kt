@@ -71,7 +71,7 @@ data class SampleEntity(
     val recoveryType: String? = null,
     val fanCycleInferred: Boolean? = null,
     val fanEvidence: String? = null,
-    /** Orden de la PCM al ventilador: sin PID verificado para el Mazda 3 BL, siempre vacio por ahora. */
+    /** v6. Orden de la PCM al ventilador (DID 03B9, experimental, sin validar); desde v8 se llena si la PCM responde. Valor original, sin tope. */
     val fanDutyPct: Double? = null,
     val predicted60: Double? = null,
     val thermalAnomaly: Boolean? = null,
@@ -89,6 +89,17 @@ data class SampleEntity(
     val voltageSampleId: Long? = null,
     /** Evento electrico vigente (ElectricalEventEntity.eventNo de la misma sesion). */
     val electricalEventId: Long? = null,
+    /** v8. Respuesta original de 2203B9 y antiguedad de esa lectura en la fila (una fila puede repetir la anterior). */
+    val fanDutyRawHex: String? = null,
+    val fanDutyAgeMs: Long? = null,
+    /** v8. Byte A de 22099B (0 o 1) y su respuesta original. Experimental, sin validar. */
+    val acState: Int? = null,
+    val acStateRawHex: String? = null,
+    /** v8. GEN_V (16E9) y GEN_FC (16E8) de la PCM, solo si el laboratorio los leyo hace poco. */
+    val genVPcm: Double? = null,
+    val genFcPct: Double? = null,
+    /** v8. Grupo de eventos que ocurrieron juntos (CorrelationGroup.id de la sesion). */
+    val correlationEventId: Long? = null,
 )
 
 @Entity(
@@ -220,7 +231,7 @@ data class ContextSummary(val context: String, val samples: Int, val avgC: Doubl
 
 @Database(
     entities = [SessionEntity::class, SampleEntity::class, EventEntity::class, ThermalEventEntity::class, ThermalObservationEntity::class, ElectricalEventEntity::class],
-    version = 7, exportSchema = true,
+    version = 8, exportSchema = true,
 )
 abstract class ThermoGuardDatabase : RoomDatabase() {
     abstract fun sessions(): SessionDao
@@ -230,7 +241,7 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
 
         fun get(context: Context): ThermoGuardDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ThermoGuardDatabase::class.java, "thermoguard.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .addCallback(closeOrphans)
                 .build().also { instance = it }
         }
@@ -258,6 +269,18 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
                 ).forEach { db.execSQL("ALTER TABLE samples ADD COLUMN $it") }
                 db.execSQL(CREATE_ELECTRICAL_EVENTS)
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_electrical_events_sessionId` ON `electrical_events` (`sessionId`)")
+            }
+        }
+
+        /** Columnas de v8: lecturas experimentales por muestra. Solo agrega (null en el historial anterior). */
+        val V8_SAMPLE_COLUMNS = listOf(
+            "fanDutyRawHex TEXT", "fanDutyAgeMs INTEGER", "acState INTEGER", "acStateRawHex TEXT",
+            "genVPcm REAL", "genFcPct REAL", "correlationEventId INTEGER",
+        )
+
+        val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                V8_SAMPLE_COLUMNS.forEach { db.execSQL("ALTER TABLE samples ADD COLUMN $it") }
             }
         }
 

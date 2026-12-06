@@ -9,6 +9,17 @@ enum class LabEcu(val label: String, val requestHeader: String, val responseHead
     TCM("TCM", "7E1", "7E9"),
 }
 
+/**
+ * Que mide una senal del A/C segun el nombre de OBDb. La UI y el JSON separan el estado del compresor (orden del
+ * embrague o de su rele), la solicitud del climatizador (interruptor o peticion) y la observacion manual (marcadores).
+ */
+enum class AcRole(val label: String) {
+    COMPRESSOR("Estado del compresor (orden del embrague)"),
+    REQUEST("Solicitud del climatizador (interruptor o petición)"),
+    PRESSURE("Presión del refrigerante"),
+    LOAD("Señal de carga del A/C"),
+}
+
 /** Una senal de la respuesta, tal como la define OBDb: bytes o bits, escala, offset, signo, unidad y rango. */
 data class LabSignal(
     val id: String,
@@ -46,6 +57,10 @@ data class LabCandidate(
     val note: String = "",
     /** PID de modo 01 que debe aparecer en los bitmaps de soporte antes de consultarlo. */
     val requiresSupportedPid: Int? = null,
+    /** Solo para senales del A/C: que mide segun OBDb. */
+    val acRole: AcRole? = null,
+    /** false = solo descubrimiento: nunca entra al monitoreo en vivo, al sondeo periodico ni a la prueba guiada. */
+    val pollable: Boolean = true,
 ) {
     val command: String get() = if (service == 0x22) "22%04X".format(id) else "01%02X".format(id)
 
@@ -53,7 +68,8 @@ data class LabCandidate(
     val positivePrefix: IntArray get() = if (service == 0x22) intArrayOf(0x62, id shr 8, id and 0xFF) else intArrayOf(0x41, id)
 
     /** Fuera de la generacion BL segun el filtro de OBDb: se consulta igual (es lectura), pero se advierte. */
-    val outsideBlGeneration: Boolean get() = obdbFilter.startsWith("from 2019") || obdbFilter.startsWith("to 2009")
+    val outsideBlGeneration: Boolean get() =
+        Regex("""^from (\d{4})""").find(obdbFilter)?.groupValues?.get(1)?.toInt()?.let { it > 2013 } == true || obdbFilter.startsWith("to 2009")
 }
 
 object Decode {
@@ -124,11 +140,64 @@ object MazdaLabCatalog {
             "$BL_2011_2012_NEG ($TESTS/2011/command_support.yaml#L283)",
         ),
         LabCandidate(
-            "PCM_1104", "Solicitud aire acondicionado", LabEcu.PCM, 0x22, 0x1104, 1,
+            "PCM_1104", "Solicitud A/C (interruptor de presión)", LabEcu.PCM, 0x22, 0x1104, 1,
             listOf(bitSignal("AC_REQ_SW", "Interruptor de presión del refrigerante del A/C", 7)),
             src("645-648"), "to 2009 (BK); dbgfilter to 2006, from 2008",
             "Filtrado a la 1.ª generación (BK). En la prueba OBDb 2011 (BL) no respondió ($TESTS/2011/command_support.yaml#L290).",
-            "OBDb lo nombra \"A/C refrigerant pressure switch\", no solicitud de A/C.",
+            "OBDb lo identifica como AC_REQ_SW pero lo nombra \"A/C refrigerant pressure switch\": es la entrada de solicitud " +
+                "que pasa por el interruptor de presión, no el compresor. En este carro devolvió NO DATA: solo descubrimiento.",
+            acRole = AcRole.REQUEST, pollable = false,
+        ),
+        LabCandidate(
+            "PCM_099B", "Compresor A/C (estado)", LabEcu.PCM, 0x22, 0x099B, 1,
+            listOf(LabSignal("AC_STATE", "Estado del compresor del A/C", "byte A, 8 bits sin signo", "A (0 apagado, 1 encendido)",
+                "on/off", 0.0, 1.0) { d -> Decode.u8(d) }),
+            src("627-630"), "sin filtro (todas las generaciones); dbgfilter to 2010, 2016, 2017, 2019, 2022, from 2026",
+            "Soportado en las pruebas OBDb 2011 ($TESTS/2011/command_support.yaml#L117), 2012 ($TESTS/2012/command_support.yaml#L102) " +
+                "y 2013 ($TESTS/2013/command_support.yaml#L60); casos 7E80562099B0000 = 0 (2011) y 7E80562099B0100 = 1 (2013).",
+            "OBDb lo nombra \"A/C compressor, state\": estado del compresor, no la solicitud del climatizador.",
+            acRole = AcRole.COMPRESSOR,
+        ),
+        LabCandidate(
+            "PCM_1101", "Relé del A/C", LabEcu.PCM, 0x22, 0x1101, 1,
+            listOf(bitSignal("ACCS_SW", "Relé del A/C (orden de la PCM)", 7)),
+            src("631-636"), "to 2009 (BK); dbgfilter to 2006, from 2008",
+            "Filtrado a la 1.ª generación (BK). En la prueba OBDb 2011 (BL) no respondió ($TESTS/2011/command_support.yaml#L288).",
+            "OBDb lo nombra \"A/C relay\" (MAZDA3_ACCS_SW, bix 7): orden del relé que alimenta el embrague, no confirma que gire.",
+            acRole = AcRole.COMPRESSOR,
+        ),
+        LabCandidate(
+            "PCM_0393", "Presión compresor A/C", LabEcu.PCM, 0x22, 0x0393, 2,
+            listOf(LabSignal("AC_P", "Presión del compresor del A/C", "bytes A-B, 16 bits sin signo",
+                "uint16BE × 245251 / 845473", "psi", 0.0, 1000.0) { d -> Decode.u16(d)?.let { it * 245251.0 / 845473.0 } }),
+            src("354-357"), "from 2014 (BM); dbgfilter 2016, 2017, 2019, 2022, from 2026",
+            "Filtrado a 2014 en adelante (BM). En la prueba OBDb 2011 (BL) figura como no soportado ($TESTS/2011/command_support.yaml#L234).",
+            acRole = AcRole.PRESSURE,
+        ),
+        LabCandidate(
+            "PCM_0604", "Presión refrigerante A/C", LabEcu.PCM, 0x22, 0x0604, 2,
+            listOf(LabSignal("AC_REFRIG_P", "Presión del refrigerante del A/C", "bytes A-B, 16 bits con signo",
+                "int16BE", "kPa", -32768.0, 32767.0) { d -> Decode.s16(d) }),
+            src("567-570"), "sin filtro; marcado dbg (en depuración) en OBDb",
+            "$BL_2011_2012_NEG ($TESTS/2011/command_support.yaml#L280, $TESTS/2012/command_support.yaml#L254)",
+            acRole = AcRole.PRESSURE,
+        ),
+        LabCandidate(
+            "PCM_9800", "Sensor presión A/C (voltaje)", LabEcu.PCM, 0x22, 0x9800, 2,
+            listOf(LabSignal("AC_P_SENS_V", "Voltaje del sensor de presión del A/C", "bytes A-B, 16 bits con signo",
+                "int16BE / 1024", "V", 0.0, 5.0) { d -> Decode.s16(d)?.let { it / 1024.0 } }),
+            src("885-888"), "from 2014 (BM); dbgfilter 2016, 2017, 2019, 2022, from 2026",
+            "Filtrado a 2014 en adelante (BM). En la prueba OBDb 2011 (BL) figura como no soportado ($TESTS/2011/command_support.yaml#L326).",
+            acRole = AcRole.PRESSURE,
+        ),
+        LabCandidate(
+            "PCM_03E5", "Señal de carga A/C (voltaje)", LabEcu.PCM, 0x22, 0x03E5, 2,
+            listOf(LabSignal("AC_LOAD_SIG_V", "Voltaje de la señal de carga del aire acondicionado", "bytes A-B, 16 bits sin signo",
+                "uint16BE × 12207 / 2500000", "V", 0.0, 319.9942) { d -> Decode.u16(d)?.let { it * 12207.0 / 2500000.0 } }),
+            src("402-405"), "sin filtro; marcado dbg (en depuración) en OBDb",
+            "En la prueba OBDb 2012 (BL) figura como no soportado ($TESTS/2012/command_support.yaml#L232).",
+            "OBDb lo agrupa en Battery (no en Climate).",
+            acRole = AcRole.LOAD,
         ),
         LabCandidate(
             "PCM_0968", "Testigo de carga alternador", LabEcu.PCM, 0x22, 0x0968, 1,

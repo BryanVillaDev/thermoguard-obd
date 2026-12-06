@@ -33,7 +33,15 @@ import com.thermoguard.obd.core.obd.ObdTransport
 import com.thermoguard.obd.core.obd.PidDecoder
 import com.thermoguard.obd.core.obd.RawExchange
 import com.thermoguard.obd.core.obd.ReconnectBackoff
+import com.thermoguard.obd.core.correlation.CorrelationDetector
+import com.thermoguard.obd.core.correlation.CorrelationGroup
+import com.thermoguard.obd.core.fan.FanSession
+import com.thermoguard.obd.core.obd.ExperimentalDid
+import com.thermoguard.obd.core.obd.ExperimentalGate
+import com.thermoguard.obd.core.obd.ExperimentalMemory
 import com.thermoguard.obd.core.obd.lab.IdContext
+import com.thermoguard.obd.core.obd.lab.IdDecoder
+import com.thermoguard.obd.core.obd.lab.LabEcu
 import com.thermoguard.obd.core.obd.lab.LabSafety
 import com.thermoguard.obd.core.obd.lab.LabTask
 import com.thermoguard.obd.core.obd.lab.MazdaLabCatalog
@@ -70,6 +78,7 @@ import com.thermoguard.obd.data.repository.MonitorState
 import com.thermoguard.obd.data.repository.SessionRecorder
 import com.thermoguard.obd.data.repository.toEntity
 import com.thermoguard.obd.data.repository.withElectrical
+import com.thermoguard.obd.data.repository.withExperimental
 import com.thermoguard.obd.overlay.FloatingTemperatureOverlay
 import com.thermoguard.obd.simulation.MockObdTransport
 import com.thermoguard.obd.simulation.SimScenario
@@ -123,6 +132,16 @@ class MonitoringService : Service() {
     /** 0142 y ATRV por separado, su comparacion y los eventos electricos de la sesion. */
     private var electrical = ElectricalMonitoringEngine()
     private var recorder: SessionRecorder? = null
+    /** DIDs experimentales del tablero: entran tras una respuesta positiva y salen con 3 fallos seguidos (por conexion). */
+    private var gate = ExperimentalGate()
+    /** Tiempo con demanda y maximo de la sesion. */
+    private var fanSession = FanSession()
+    /** Coincidencias en el tiempo (sin causalidad) de la sesion; los grupos cerrados van a Room una vez. */
+    private var correlation = CorrelationDetector()
+    private val persistedCorrelations = mutableSetOf<Long>()
+    /** El de la conexion actual: el laboratorio y el reintento agregan o quitan metricas experimentales. */
+    private var scheduler: PollingScheduler? = null
+    private var experimentalRetryRequested = false
     private var monitorJob: Job? = null
     private var tickerJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -179,6 +198,7 @@ class MonitoringService : Service() {
                 }
             }
             ACTION_SYNC_OVERLAY -> scope.launch { syncOverlay() }
+            ACTION_RETRY_EXPERIMENTAL -> scope.launch { experimentalRetryRequested = true }
             else -> if (!MonitorRepository.state.value.running) { stopSelf(); return START_NOT_STICKY }
         }
         return START_NOT_STICKY
@@ -203,6 +223,10 @@ class MonitoringService : Service() {
             engine.reset()
             trip = TripDistance()
             electrical = ElectricalMonitoringEngine()
+            fanSession = FanSession()
+            correlation = CorrelationDetector()
+            persistedCorrelations.clear()
+            MazdaLabRepository.update { it.copy(correlations = emptyList()) }
             policy.reset()
             intel = ThermalIntelligence(ThermalIntelConfig(idleAnomalyFromC = settings.thermal.idleAnomalyTempC), settings.thermal)
             anomalyStartedAt = null
@@ -277,6 +301,7 @@ class MonitoringService : Service() {
                 setPhase(ConnectionPhase.INITIALIZING, "")
                 val c = Elm327Client(transport)
                 client = c
+                gate = ExperimentalGate()
                 var init = c.initialize()
                 while (!init.ecuResponded) {
                     setPhase(ConnectionPhase.ECU_NO_RESPONSE, describe(init.error))
@@ -289,6 +314,7 @@ class MonitoringService : Service() {
                 val supported = c.detectSupportedPids(init.firstBitmap)
                 val atfHeader = c.probeAtf()
                 MonitorRepository.update { it.copy(supportedPids = supported, atfHeader = atfHeader) }
+                probeExperimental(c)
                 setPhase(ConnectionPhase.ECU_ONLINE, "")
                 pollLoop(c, supported, atfHeader)
             } catch (e: BluetoothOffException) {
@@ -303,6 +329,8 @@ class MonitoringService : Service() {
                 failure = "Permiso de Bluetooth denegado (${e.message})"
             } finally {
                 client = null
+                scheduler = null
+                fanSession.onGap()
                 MazdaLabRepository.update { it.suspend("pérdida de comunicación con el adaptador") }
                 transport.close()
             }
@@ -332,25 +360,32 @@ class MonitoringService : Service() {
                 Metric.COOLANT -> true // siempre se intenta: si no responde, queda sin dato (nunca 0).
                 Metric.ADAPTER_VOLTAGE -> true
                 Metric.ATF_TEMP -> atfHeader != null
+                // Experimentales: solo si respondieron positivo en esta conexion (sondeo al conectar o laboratorio).
+                Metric.FAN_DUTY, Metric.AC_STATE -> gate.active(it)
                 else -> it.pid in supported
             }
         }
-        val scheduler = PollingScheduler(metrics)
+        val scheduler = PollingScheduler(metrics).also { this.scheduler = it }
         var busErrors = 0
         var timeouts = 0
         var snapshot = TelemetrySnapshot(
-            Metric.entries.filter { it !in metrics }.associateWith {
+            Metric.entries.filter { it !in metrics && it.experimentalDid == null }.associateWith {
                 Sample(it, null, System.currentTimeMillis(), DataQuality.NO_DATA, Availability.UNSUPPORTED)
             }
         )
         while (coroutineContext.isActive) {
             if (dtcRequested) { dtcRequested = false; readDtc(c) }
+            if (experimentalRetryRequested) { experimentalRetryRequested = false; probeExperimental(c, retry = true) }
             val now = System.currentTimeMillis()
             val m = scheduler.next(now, c.avgLatencyMs)
             if (m == null) { delay(scheduler.msUntilNext(now, c.avgLatencyMs).coerceAtLeast(20)); continue }
             scheduler.markPolled(m, now)
-            val r = if (m == Metric.ATF_TEMP && atfHeader != null) c.readDid(atfHeader, m.command)
-            else c.command(m.command, if (m == Metric.COOLANT) 1500 else 2000)
+            val r = when {
+                m == Metric.ATF_TEMP && atfHeader != null -> c.readDid(atfHeader, m.command)
+                // Misma cola serializada: readDid pone 7E0, consulta y restaura 7DF bajo el mutex del cliente.
+                m.experimentalDid != null -> c.readDid(LabEcu.PCM.requestHeader, m.command)
+                else -> c.command(m.command, if (m == Metric.COOLANT) 1500 else 2000)
+            }
             // Respuesta original de este comando (el sondeo es el unico que usa el cliente y va en serie).
             val raw = c.lastRaw
             val ts = System.currentTimeMillis()
@@ -362,11 +397,12 @@ class MonitoringService : Service() {
             }
             val availability = when {
                 m == Metric.ADAPTER_VOLTAGE -> if (v != null) Availability.SUPPORTED else Availability.UNKNOWN
-                m == Metric.ATF_TEMP || m.pid in supported -> Availability.SUPPORTED
+                m == Metric.ATF_TEMP || m.experimentalDid != null || m.pid in supported -> Availability.SUPPORTED
                 else -> Availability.UNSUPPORTED
             }
             // Ningun voltaje se descarta: el valor alto queda en el panel, el CSV y el evento, con su fuente.
             if (m in VOLTAGE_METRICS) onVoltage(m, r, raw, v, ts, snapshot)
+            if (m.experimentalDid != null) onExperimental(m, r, ts, polled = true)
             snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
             when (m) {
                 Metric.COOLANT -> {
@@ -423,7 +459,7 @@ class MonitoringService : Service() {
             when (val tk = task) {
                 null -> {}
                 is LabTask.Identify -> {
-                    val x = if (tk.step.withHeaders) c.experimental(null, listOf(tk.step.command)).single()
+                    val x = if (tk.step.withHeaders) c.experimental(tk.step.requestHeader, listOf(tk.step.command)).single()
                     else c.command(tk.step.command).let { RawExchange(tk.step.command, it, c.lastRaw, System.currentTimeMillis()) }
                     val ctx = IdContext(c.is11BitCan, is29, monitor.supportedPids, monitor.atfHeader)
                     MazdaLabRepository.update { it.onIdentify(tk.step, x, base, ctx) }
@@ -434,6 +470,7 @@ class MonitoringService : Service() {
                         c.experimental(cand.ecu.requestHeader, listOf(cand.command)).single()
                     }
                     MazdaLabRepository.update { it.onQuery(tk.key, attempts, base) }
+                    onLabResult(tk.key, attempts.last().second)
                 }
             }
         } catch (e: IllegalArgumentException) {
@@ -441,6 +478,110 @@ class MonitoringService : Service() {
             MazdaLabRepository.update { it.stop("Detenido: ${e.message}") }
         } catch (e: IllegalStateException) {
             MazdaLabRepository.update { it.stop("Detenido: ${e.message}") }
+        }
+    }
+
+    /**
+     * Al conectar (o al reintentar desde el laboratorio): lee la CALID de la PCM y sondea una vez FAN_DUTY (siempre)
+     * y AC_STATE (si respondio antes con esta misma CALID, o en un reintento). Un solo intento por DID: no se martillea.
+     */
+    private suspend fun probeExperimental(c: Elm327Client, retry: Boolean = false) {
+        if (!c.is11BitCan) return // cabecera fisica 7E0 solo en CAN de 11 bits
+        val calid = MonitorRepository.state.value.experimental.calibration ?: readCalibration(c)
+        MonitorRepository.update { it.copy(experimental = it.experimental.copy(calibration = calid)) }
+        val remembered = ExperimentalMemory.remembered(prefs.experimentalDids(), calid)
+        for (m in listOf(Metric.FAN_DUTY, Metric.AC_STATE)) {
+            if (m == Metric.AC_STATE && !retry && m !in remembered && !gate.active(m)) continue
+            val r = c.readDid(LabEcu.PCM.requestHeader, m.command, 1500)
+            onExperimental(m, r, System.currentTimeMillis(), polled = false)
+        }
+    }
+
+    /** CALID de la PCM (0904 con ATH1, 7E8). Null si no contesta: entonces no se recuerda nada. */
+    private suspend fun readCalibration(c: Elm327Client): String? {
+        val x = c.experimental(null, listOf("0904")).single()
+        val lines = (x.response as? ElmResponse.Ok)?.lines ?: return null
+        return IdDecoder.mode09(lines, 0x04, false) { b -> IdDecoder.ascii(b, 16) }[LabEcu.PCM.responseHeader]
+            ?.split(", ")?.firstOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Una lectura de FAN_DUTY o AC_STATE: sondeo ([polled]) o prueba al conectar. Nunca toca el motor termico ni
+     * las alertas. Sin respuesta valida el valor queda en null (nunca 0) y cuenta como fallo.
+     */
+    private suspend fun onExperimental(m: Metric, r: ElmResponse, ts: Long, polled: Boolean) {
+        val reading = ExperimentalDid.read(m, r)
+        val v = reading.data?.let { PidDecoder.decode(m, it.toIntArray()) }
+        val raw = (r as? ElmResponse.Ok)?.lines?.joinToString(" ") ?: (r as ElmResponse.Error).error.name
+        if (polled) {
+            if (!gate.onPoll(m, v != null)) scheduler?.setActive(m, false)
+        } else {
+            gate.onProbe(m, v != null)
+            scheduler?.setActive(m, v != null)
+        }
+        if (v != null) rememberExperimental(m)
+        var group: CorrelationGroup? = null
+        if (v != null && m == Metric.FAN_DUTY) { fanSession.onReading(ts, v); group = correlation.onFanDuty(ts, v, raw) }
+        if (v != null && m == Metric.AC_STATE) group = correlation.onAcState(ts, v, raw)
+        onCorrelation(group)
+        val status = gate.status(m)
+        MonitorRepository.update { st ->
+            val e = st.experimental
+            st.copy(experimental = when (m) {
+                Metric.FAN_DUTY -> e.copy(fanStatus = status, fanActiveMs = fanSession.activeMs, fanMaxPct = fanSession.maxPct)
+                    .let { if (v != null) it.copy(fanPct = v, fanAt = ts, fanRaw = raw) else it }
+                else -> e.copy(acStatus = status).let { if (v != null) it.copy(acValue = v, acAt = ts, acRaw = raw) else it }
+            })
+        }
+    }
+
+    /** Recuerda el DID con la CALID de esta PCM: al reconectar se sondea sin pasar por el laboratorio. */
+    private suspend fun rememberExperimental(m: Metric) {
+        val calid = MonitorRepository.state.value.experimental.calibration ?: return
+        val text = prefs.experimentalDids()
+        if (m in ExperimentalMemory.remembered(text, calid)) return
+        prefs.setExperimentalDids(ExperimentalMemory.remember(text, calid, m))
+    }
+
+    /**
+     * Respuesta del laboratorio (con ATH1, cabecera de respuesta verificada). FAN_DUTY o AC_STATE positivos entran al
+     * sondeo del tablero en esta conexion; GEN_V y GEN_FC quedan para el CSV y el detector de coincidencias.
+     */
+    private suspend fun onLabResult(key: String, r: com.thermoguard.obd.core.obd.lab.LabResult) {
+        val now = System.currentTimeMillis()
+        val metric = when (key) { "PCM_03B9" -> Metric.FAN_DUTY; "PCM_099B" -> Metric.AC_STATE; else -> null }
+        if (metric != null && r.status.responded && !gate.active(metric)) {
+            gate.onProbe(metric, true)
+            scheduler?.setActive(metric, true)
+            rememberExperimental(metric)
+            MonitorRepository.update { st ->
+                st.copy(experimental = if (metric == Metric.FAN_DUTY) st.experimental.copy(fanStatus = gate.status(metric)) else st.experimental.copy(acStatus = gate.status(metric)))
+            }
+        }
+        val raw = r.frames.joinToString(" ") { f -> f.header + f.bytes.joinToString("") { "%02X".format(it) } }
+        r.values["GEN_V"]?.takeIf { key == "PCM_16E9" && r.status == com.thermoguard.obd.core.obd.lab.ValidationStatus.CANDIDATE_DECODED }?.let { v ->
+            MonitorRepository.update { it.copy(experimental = it.experimental.copy(genV = v, genVAt = now)) }
+        }
+        r.values["GEN_FC"]?.takeIf { key == "PCM_16E8" && r.status == com.thermoguard.obd.core.obd.lab.ValidationStatus.CANDIDATE_DECODED }?.let { v ->
+            MonitorRepository.update { it.copy(experimental = it.experimental.copy(genFcPct = v, genFcAt = now)) }
+            onCorrelation(correlation.onGenFc(now, v, raw))
+        }
+    }
+
+    /** Un grupo con dos o mas senales pasa al JSON del laboratorio; a Room va al cerrarse su ventana (tickerLoop). */
+    private fun onCorrelation(g: CorrelationGroup?) {
+        if (g == null || !g.together) return
+        val together = correlation.all.filter { it.together }
+        MazdaLabRepository.update { it.copy(correlations = together) }
+    }
+
+    /** Guarda en el historial los grupos cuya ventana ya cerro (o todos, al detener). Una sola vez cada uno. */
+    private fun persistCorrelations(now: Long, all: Boolean = false) {
+        for (g in correlation.all) {
+            if (!g.together || g.id in persistedCorrelations) continue
+            if (!all && now <= g.startAt + CorrelationDetector.WINDOW_MS) continue
+            persistedCorrelations += g.id
+            event("CORRELATION", "#${g.id}: ${g.text}", at = g.startAt)
         }
     }
 
@@ -459,6 +600,11 @@ class MonitoringService : Service() {
         }
         val u = electrical.onReading(source, raw, v, ts, vehicle, error)
         val state = MonitorRepository.state.value
+        // IDLE_VOLTAGE_DROP es del monitor electrico: aqui solo se cruza en el tiempo, sin recalcularla.
+        for (e in u.events) if (e.type == com.thermoguard.obd.core.electrical.ElectricalEventType.IDLE_VOLTAGE_DROP) {
+            onCorrelation(correlation.onVoltageDrop(e.at, e.source?.csv ?: source.csv, e.valueV, electrical.lastIdleBaselineV, e.raw, e.id))
+        }
+        if (v != null) onCorrelation(correlation.onVoltage(ts, source.csv, v, raw))
         for (e in u.events) {
             state.sessionId?.let { recorder?.electricalEvent(e.toEntity(it)) }
             if (e.severity >= ElectricalSeverity.ADVISORY) {
@@ -486,6 +632,7 @@ class MonitoringService : Service() {
     }
 
     private fun onRecoveryClosed(e: RecoveryEvent) {
+        onCorrelation(correlation.onThermalRecovery(e.minAt, e.type.label, e.peakC, e.minC))
         val id = MonitorRepository.state.value.sessionId ?: return
         recorder?.thermalEvent(
             ThermalEventEntity(
@@ -567,6 +714,7 @@ class MonitoringService : Service() {
             engine.tick(now)
             intel.tick(now)?.let(::onRecoveryClosed)
             publish(now)
+            persistCorrelations(now)
             if (now - lastSampleAt >= 2000) { lastSampleAt = now; recordSample(now) }
             if (offDetector?.isOff(now) == true) {
                 val min = VehicleOffDetector.TIMEOUT_MS / 60_000
@@ -655,13 +803,13 @@ class MonitoringService : Service() {
                     status.isStale -> "STALE"
                     else -> "GOOD"
                 },
-            ).withElectrical(electrical.row(now))
+            ).withElectrical(electrical.row(now)).withExperimental(s.experimental, now, correlation.activeId(now))
         )
     }
 
-    private fun event(type: String, message: String, coolantC: Double? = null) {
+    private fun event(type: String, message: String, coolantC: Double? = null, at: Long = System.currentTimeMillis()) {
         val id = MonitorRepository.state.value.sessionId ?: return
-        recorder?.event(id, System.currentTimeMillis(), type, message, coolantC)
+        recorder?.event(id, at, type, message, coolantC)
     }
 
     private fun setPhase(p: ConnectionPhase, detail: String) {
@@ -711,6 +859,7 @@ class MonitoringService : Service() {
         monitorJob = null
         tickerJob = null
         offDetector = null
+        persistCorrelations(System.currentTimeMillis(), all = true)
         if (reason != null) {
             event("AUTO_STOP", reason)
             getSystemService(NotificationManager::class.java).notify(Notifications.AUTO_STOP_ID, Notifications.autoStopped(this, reason))
@@ -770,6 +919,8 @@ class MonitoringService : Service() {
         const val ACTION_ACK = "com.thermoguard.obd.ACK"
         const val ACTION_READ_DTC = "com.thermoguard.obd.READ_DTC"
         const val ACTION_SYNC_OVERLAY = "com.thermoguard.obd.SYNC_OVERLAY"
+        /** Reintento manual (desde el laboratorio) de FAN_DUTY y AC_STATE en el sondeo del tablero. */
+        const val ACTION_RETRY_EXPERIMENTAL = "com.thermoguard.obd.RETRY_EXPERIMENTAL"
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_NAME = "name"
         const val EXTRA_SCENARIO = "scenario"

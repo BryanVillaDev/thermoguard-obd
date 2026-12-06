@@ -307,7 +307,7 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
                     Column(Modifier.padding(16.dp)) {
                         Text("VOLTAJE EN LA SESIÓN (ECU Y ADAPTADOR)", color = Tg.TextSecondary, style = LabelCaps)
                         Spacer(Modifier.height(8.dp))
-                        ElectricalChart(d.samples, d.electrical, d.thermal)
+                        ElectricalChart(d.samples, d.electrical, d.thermal, d.events.filter { it.type == "CORRELATION" })
                     }
                 }
             }

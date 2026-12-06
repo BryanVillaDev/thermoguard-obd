@@ -50,7 +50,7 @@ object LabExport {
 
     fun json(s: LabState, vehicle: String, zone: ZoneId = ZoneId.systemDefault(), now: Long = System.currentTimeMillis()): String {
         val id = s.identification
-        val o = Json()
+        val o = Json(zone)
         o.obj {
             field("generated_at", ts(now, zone))
             field("app", "ThermoGuard OBD, Mazda PID Lab")
@@ -66,6 +66,8 @@ object LabExport {
                 key("responding_can_ids"); arr { id.responders.forEach { value(it) } }
                 key("calibration"); map(id.calibration); key("cvn"); map(id.cvn); key("ecu_name"); map(id.ecuName)
                 field("atf_header_seen", id.atfHeader)
+                key("physical_addressing_honored"); raw(id.physicalAddressingHonored?.toString() ?: "null")
+                if (id.physicalAddressingHonored == false) field("physical_addressing_note", PHYSICAL_HEADER_NOTE)
                 key("supported_pids"); if (id.supportedPids == null) raw("null") else arr { id.supportedPids.sorted().forEach { value("01%02X".format(it)) } }
                 key("steps"); arr {
                     id.entries.forEach { e -> obj { field("step", e.step.name); field("command", e.step.command); field("at", ts(e.at, zone)); field("raw_response", e.raw); field("decoded", e.decoded); field("ok", e.ok) } }
@@ -78,6 +80,8 @@ object LabExport {
                         field("request_header", c.ecu.requestHeader); field("response_header", c.ecu.responseHeader)
                         field("source", c.source); field("obdb_filter", c.obdbFilter); field("bl_evidence", c.blEvidence); field("note", c.note.ifEmpty { null })
                         field("outside_bl_generation", c.outsideBlGeneration)
+                        field("ac_role", c.acRole?.name); field("ac_role_label", c.acRole?.label)
+                        field("periodic_polling_allowed", c.pollable)
                         field("validation_status", s.status(c.key).name)
                         val st = s.candidates[c.key]
                         field("last_detail", st?.result?.detail); field("last_at", st?.at?.let { ts(it, zone) })
@@ -100,6 +104,48 @@ object LabExport {
                     }
                 }
             }
+            // El A/C en tres cosas distintas: estado del compresor, solicitud del climatizador y observacion manual.
+            key("ac_evidence"); obj {
+                for ((name, role) in listOf("compressor_state" to AcRole.COMPRESSOR, "climate_request" to AcRole.REQUEST)) {
+                    key(name); obj {
+                        field("meaning", role.label)
+                        key("candidates"); arr {
+                            MazdaLabCatalog.candidates.filter { it.acRole == role }.forEach { c ->
+                                obj { field("key", c.key); field("command", c.command); field("validation_status", s.status(c.key).name) }
+                            }
+                        }
+                    }
+                }
+                key("manual_observation"); obj {
+                    field("meaning", "Lo que el usuario vio u operó en el climatizador (marcadores), no una lectura de la PCM")
+                    key("markers"); arr {
+                        s.markers.filter { it.type == MarkerType.AC_ON || it.type == MarkerType.AC_OFF }.forEach { m ->
+                            obj { field("at", ts(m.at, zone)); field("type", m.type.name) }
+                        }
+                    }
+                }
+            }
+            key("guided_tests"); arr { s.guidedTests.forEach { guided(it, s, zone) } }
+            key("correlation_events"); arr {
+                s.correlations.filter { it.together }.forEach { g ->
+                    obj {
+                        field("correlation_event_id", g.id.toDouble()); field("start_at", ts(g.startAt, zone)); field("end_at", ts(g.endAt, zone))
+                        field("text", g.text)
+                        key("signals"); arr {
+                            g.signals.forEach { sig ->
+                                obj {
+                                    field("type", sig.type.name); field("label", sig.type.label); field("at", ts(sig.at, zone)); field("detail", sig.detail)
+                                    key("values"); obj { sig.values.forEach { (k, v) -> field(k, v) } }
+                                    field("raw_response", sig.raw); field("pid", sig.pid)
+                                    // Nunca validado solo: solo la marca manual del usuario cambia el estado.
+                                    field("validation_status", sig.pid?.let { if (s.status(it) == ValidationStatus.VEHICLE_VALIDATED) "VEHICLE_VALIDATED" else "NO_VALIDADO" }
+                                        ?: "NO_APLICA_PID_ESTANDAR")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             key("markers"); arr {
                 s.markers.forEach { m ->
                     obj {
@@ -112,6 +158,40 @@ object LabExport {
             }
         }
         return o.toString()
+    }
+
+    const val PHYSICAL_HEADER_NOTE = "El adaptador no respeta la cabecera física: las consultas salen a todos los módulos y un NO DATA puede ser un rechazo silencioso."
+
+    private fun Json.guided(t: GuidedTest, s: LabState, zone: ZoneId) = obj {
+        field("started_at", ts(t.startedAt, zone)); field("ended_at", t.endedAt?.let { ts(it, zone) }); field("end_reason", t.endReason)
+        field("notice", GuidedTests.WARNING + " La app no ejecuta actuadores: el climatizador lo maneja el usuario.")
+        key("preconditions"); obj {
+            field("park_confirmed_by_user", t.preconditions.parkConfirmed); field("parking_brake_confirmed_by_user", t.preconditions.brakeConfirmed)
+            field("speed_kmh", t.preconditions.speedKmh); field("rpm", t.preconditions.rpm)
+        }
+        key("queried_candidates"); arr { t.keys.forEach { value(it) } }
+        key("phases"); arr {
+            t.phases.forEach { p -> obj { field("phase", p.phase.name); field("label", p.phase.label); field("started_at", ts(p.startedAt, zone)); field("ended_at", p.endedAt?.let { ts(it, zone) }) } }
+        }
+        key("summary"); arr {
+            GuidedTests.summary(t).forEach { ps ->
+                obj {
+                    field("phase", ps.record.phase.name); field("started_at", ts(ps.record.startedAt, zone))
+                    key("signals"); obj { ps.stats.forEach { (k, st) -> key(k); obj { field("n", st.n.toDouble()); field("mean", st.mean); field("min", st.min); field("max", st.max) } } }
+                }
+            }
+        }
+        key("samples"); arr {
+            t.samples.forEach { x ->
+                obj {
+                    field("at", ts(x.at, zone)); field("phase", x.phase?.name); field("key", x.key); field("command", x.command)
+                    field("raw_response", x.raw); field("payload_hex", x.payloadHex); field("validation_status", x.status.name)
+                    field("manual_validation", s.validations.containsKey(x.key))
+                    key("decoded"); obj { x.values.forEach { (k, v) -> field(k, v) } }
+                    key("context"); base(x.base)
+                }
+            }
+        }
     }
 
     private fun markerText(m: LabMarker) = buildString {
@@ -132,7 +212,7 @@ object LabExport {
     }
 
     /** Escritor JSON minimo (la app no trae libreria JSON y org.json no corre en pruebas JVM). */
-    private class Json {
+    private class Json(private val zone: ZoneId) {
         private val sb = StringBuilder()
         /** Por contenedor abierto: si ya tiene elementos (para la coma). */
         private val hasItems = ArrayDeque<Boolean>()
@@ -155,6 +235,7 @@ object LabExport {
         fun base(b: BaseSample) { obj {
             field("coolant_temp_c", b.coolantC); field("rpm", b.rpm); field("speed_kmh", b.speedKmh)
             field("engine_load_pct", b.loadPct); field("voltage_ecu_v", b.ecuV); field("voltage_atrv_v", b.atrvV)
+            if (b.at.isNotEmpty()) { key("acquired_at"); obj { b.at.forEach { (k, v) -> field(k, ts(v, zone)) } } }
         } }
 
         private fun str(v: String) {

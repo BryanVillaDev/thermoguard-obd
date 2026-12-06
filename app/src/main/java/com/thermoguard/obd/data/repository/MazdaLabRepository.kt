@@ -38,6 +38,15 @@ object MazdaLabRepository {
         loadPct = s.telemetry.fresh(Metric.ENGINE_LOAD, now),
         ecuV = s.telemetry.fresh(Metric.ECU_VOLTAGE, now, 15_000),
         atrvV = s.telemetry.fresh(Metric.ADAPTER_VOLTAGE, now, 15_000),
+        at = buildMap {
+            s.thermal.lastValidAt?.takeIf { !s.thermal.isStale }?.let { put("coolant_temp_c", it) }
+            // Solo de las lecturas que entran en la muestra (frescas), con su hora de adquisicion.
+            for ((name, m, maxAge) in listOf(Triple("rpm", Metric.RPM, 5_000L), Triple("speed_kmh", Metric.SPEED, 5_000L),
+                Triple("engine_load_pct", Metric.ENGINE_LOAD, 5_000L), Triple("voltage_ecu_v", Metric.ECU_VOLTAGE, 15_000L),
+                Triple("voltage_atrv_v", Metric.ADAPTER_VOLTAGE, 15_000L))) {
+                if (s.telemetry.fresh(m, now, maxAge) != null) s.telemetry[m]?.let { put(name, it.timestamp) }
+            }
+        },
     )
 
     fun blockReason(s: MonitorState, now: Long): String? =

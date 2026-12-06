@@ -181,6 +181,13 @@ class AppPreferences(private val context: Context) {
         context.dataStore.data.first()[fanPeaksKey]?.split(',')?.mapNotNull { it.toDoubleOrNull() }.orEmpty()
 
     suspend fun setFanPeaks(peaks: List<Double>) = context.dataStore.edit { it[fanPeaksKey] = peaks.joinToString(",") }
+
+    // --- DIDs experimentales que respondieron, por calibracion de la PCM (ExperimentalMemory) ---
+    private val experimentalDidsKey = stringPreferencesKey("experimental_dids_by_calid")
+
+    suspend fun experimentalDids(): String? = context.dataStore.data.first()[experimentalDidsKey]
+
+    suspend fun setExperimentalDids(text: String) = context.dataStore.edit { it[experimentalDidsKey] = text }
 }
 
 // ---- Inicio automatico (rama auto-start) ----
