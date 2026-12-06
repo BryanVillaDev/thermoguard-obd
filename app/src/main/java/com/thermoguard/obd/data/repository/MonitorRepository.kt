@@ -90,6 +90,11 @@ data class MonitorState(
     val extendedRecording: Boolean = false,
     /** Marcas de la prueba de ruta: viven en el servicio, el hub y la pantalla solo las muestran y las piden. */
     val route: com.thermoguard.obd.core.route.RouteState = com.thermoguard.obd.core.route.RouteState(),
+    /** Rafaga por transicion del ventilador o cambio de A/C: la vigente o la ultima cerrada. */
+    val burst: BurstInfo? = null,
+    val guided: GuidedInfo = GuidedInfo(),
+    val acoustic: AcousticInfo = AcousticInfo(),
+    val sensors: PhoneSensorsInfo = PhoneSensorsInfo(),
 ) {
     val btConnected get() = phase == ConnectionPhase.INITIALIZING || phase == ConnectionPhase.ECU_ONLINE || phase == ConnectionPhase.ECU_NO_RESPONSE
     val ecuOnline get() = phase == ConnectionPhase.ECU_ONLINE

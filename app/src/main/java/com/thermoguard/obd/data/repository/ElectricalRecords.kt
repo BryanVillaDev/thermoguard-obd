@@ -43,6 +43,19 @@ fun SampleEntity.withExperimental(e: com.thermoguard.obd.core.fan.ExperimentalSn
     )
 }
 
+/** v10: GPS e inclinacion del telefono, solo si la lectura tiene menos de 5 s. La distancia del CSV es la del GPS. */
+fun SampleEntity.withSensors(s: com.thermoguard.obd.data.repository.PhoneSensorsInfo, now: Long): SampleEntity {
+    val gpsFresh = s.gpsAt?.let { now - it <= 5_000 } == true
+    val pitchFresh = s.pitchAt?.let { now - it <= 5_000 } == true
+    return copy(
+        gpsSpeedKmh = s.gpsSpeedKmh?.takeIf { gpsFresh },
+        gpsAltitudeM = s.altitudeM?.takeIf { gpsFresh },
+        gpsSlopePct = s.slopePct?.takeIf { gpsFresh },
+        distanceKm = s.gpsDistanceKm,
+        pitchDeg = s.pitchDeg?.takeIf { pitchFresh && s.pitchSigned },
+    )
+}
+
 /** v10: estado manual vigente en todas las filas y, en la fila propia de una marca, su tipo, valor y nota. */
 fun SampleEntity.withRoute(route: com.thermoguard.obd.core.route.RouteState, mark: com.thermoguard.obd.core.route.Mark? = null) = copy(
     markType = mark?.type?.csv,

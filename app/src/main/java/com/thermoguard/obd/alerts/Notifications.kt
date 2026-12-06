@@ -25,6 +25,7 @@ object Notifications {
     const val ALERT_ID = 2
     const val AUTO_STOP_ID = 4
     const val ELECTRICAL_ID = 5
+    const val GUIDED_ID = 6
 
     const val CH_MONITORING = "monitoring"
     const val CH_WARNING = "warning"
@@ -110,6 +111,20 @@ object Notifications {
             .setColor(COLOR_GREY)
             .setAutoCancel(true)
             .setContentIntent(openAppIntent(context))
+            .build()
+
+    /** Aborto de la prueba guiada: rojo, por encima de todo, con la instruccion. */
+    fun guidedAbort(context: Context, reason: String, instruction: String): Notification =
+        NotificationCompat.Builder(context, CH_CRITICAL)
+            .setSmallIcon(R.drawable.ic_stat_thermo)
+            .setContentTitle("Prueba abortada: $reason")
+            .setContentText(instruction)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(instruction))
+            .setColor(COLOR_RED)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(openAppIntent(context))
+            .setAutoCancel(true)
             .build()
 
     fun contentKey(state: MonitorState): String {
