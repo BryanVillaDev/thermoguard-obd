@@ -402,7 +402,7 @@ class MonitoringService : Service() {
             }
             // Ningun voltaje se descarta: el valor alto queda en el panel, el CSV y el evento, con su fuente.
             if (m in VOLTAGE_METRICS) onVoltage(m, r, raw, v, ts, snapshot)
-            if (m.experimentalDid != null) onExperimental(m, r, ts, polled = true)
+            if (m.experimentalDid != null) onExperimental(m, r, ts, polled = true, ecuAlive = snapshot.fresh(Metric.COOLANT, ts, 3000) != null)
             snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
             when (m) {
                 Metric.COOLANT -> {
@@ -510,12 +510,12 @@ class MonitoringService : Service() {
      * Una lectura de FAN_DUTY o AC_STATE: sondeo ([polled]) o prueba al conectar. Nunca toca el motor termico ni
      * las alertas. Sin respuesta valida el valor queda en null (nunca 0) y cuenta como fallo.
      */
-    private suspend fun onExperimental(m: Metric, r: ElmResponse, ts: Long, polled: Boolean) {
+    private suspend fun onExperimental(m: Metric, r: ElmResponse, ts: Long, polled: Boolean, ecuAlive: Boolean = true) {
         val reading = ExperimentalDid.read(m, r)
         val v = reading.data?.let { PidDecoder.decode(m, it.toIntArray()) }
         val raw = (r as? ElmResponse.Ok)?.lines?.joinToString(" ") ?: (r as ElmResponse.Error).error.name
         if (polled) {
-            if (!gate.onPoll(m, v != null)) scheduler?.setActive(m, false)
+            if (!gate.onPoll(m, v != null, ecuAlive)) scheduler?.setActive(m, false)
         } else {
             gate.onProbe(m, v != null)
             scheduler?.setActive(m, v != null)

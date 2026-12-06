@@ -58,8 +58,10 @@ class ExperimentalGate {
     }
 
     /** Resultado de una lectura del sondeo. Devuelve si sigue activa. */
-    fun onPoll(m: Metric, positive: Boolean): Boolean {
+    fun onPoll(m: Metric, positive: Boolean, ecuAlive: Boolean = true): Boolean {
         if (status(m) != Status.ACTIVE) return false
+        // Si la ECU entera calla (llave en ACC, arranque, enlace caido) el fallo no es del DID: no cuenta.
+        if (!positive && !ecuAlive) return true
         failures[m] = if (positive) 0 else (failures[m] ?: 0) + 1
         if ((failures[m] ?: 0) >= MAX_FAILURES) status[m] = Status.NO_READING
         return active(m)

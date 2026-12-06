@@ -62,9 +62,11 @@ class ExperimentalDidTest {
     }
 
     @Test fun acStateDecodesByteA() {
-        assertEquals(1.0, PidDecoder.decodeResponse(Metric.AC_STATE, parse("22099B", "62099B01\r\r"))!!, 0.0)
-        assertEquals(0.0, PidDecoder.decodeResponse(Metric.AC_STATE, parse("22099B", "62099B00\r\r"))!!, 0.0)
-        assertNull(PidDecoder.decodeResponse(Metric.AC_STATE, parse("22099B", "62099B0100\r\r")))
+        // Casos OBDb (2 bytes, se usa el A) y la trama real de este carro con el motor apagado (A = 4, no se interpreta).
+        assertEquals(1.0, PidDecoder.decodeResponse(Metric.AC_STATE, parse("22099B", "62099B0100\r\r"))!!, 0.0)
+        assertEquals(0.0, PidDecoder.decodeResponse(Metric.AC_STATE, parse("22099B", "62099B0000\r\r"))!!, 0.0)
+        assertEquals(4.0, PidDecoder.decodeResponse(Metric.AC_STATE, parse("22099B", "62099B0400\r\r"))!!, 0.0)
+        assertNull(PidDecoder.decodeResponse(Metric.AC_STATE, parse("22099B", "62099B01\r\r")))
         assertEquals("2203B9", Metric.FAN_DUTY.command)
         assertEquals("22099B", Metric.AC_STATE.command)
         assertTrue(Elm327Client.isReadOnly(Metric.FAN_DUTY.command))
@@ -87,6 +89,10 @@ class ExperimentalDidTest {
         assertFalse(g.onPoll(Metric.FAN_DUTY, true))
         g.onProbe(Metric.FAN_DUTY, positive = true)
         assertTrue(g.active(Metric.FAN_DUTY))
+        // Con la ECU entera callada (llave en ACC, arranque) los fallos no cuentan.
+        g.onProbe(Metric.FAN_DUTY, positive = true)
+        repeat(10) { assertTrue(g.onPoll(Metric.FAN_DUTY, false, ecuAlive = false)) }
+        assertEquals(0, g.failures(Metric.FAN_DUTY))
         // Un sondeo al conectar negativo no entra.
         g.onProbe(Metric.AC_STATE, positive = false)
         assertFalse(g.active(Metric.AC_STATE))

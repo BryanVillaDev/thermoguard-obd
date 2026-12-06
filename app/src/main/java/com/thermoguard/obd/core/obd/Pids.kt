@@ -52,7 +52,7 @@ enum class Metric(
     }
 
     /** Bytes de datos exactos tras 62 DIDhi DIDlo. */
-    val experimentalDataBytes: Int get() = if (this == FAN_DUTY) 2 else 1
+    val experimentalDataBytes: Int get() = 2 // 099B tambien trae 2 bytes (OBDb 7E80562099B0100 y este carro 62 09 9B 04 00); se usa el A
 
     /** Varios comandos por lectura (ATSH, consulta y restauracion de 7DF): ocupa mas el adaptador. */
     val multiCommand: Boolean get() = this == ATF_TEMP || experimentalDid != null

@@ -93,7 +93,7 @@ class MockObdTransport(private val vehicle: SimulatedVehicle) : ObdTransport {
             // El ATF solo lo contesta el TCM (7E1), como se espera en la caja FS5A-EL.
             cmd == "221E1C" -> ecuOr(if (header == "7E1") vehicle.atfC?.let { "621E1C" + word(it * 16) } ?: "NO DATA" else "NO DATA") to latency
             cmd == "2203B9" -> ecuOr(if (header == "7E0") vehicle.fanDutyPct?.let { "6203B9" + word(it * 13107 / 40) } ?: "7F2231" else "NO DATA") to latency
-            cmd == "22099B" -> ecuOr(if (header == "7E0") vehicle.acOn?.let { "62099B" + if (it) "01" else "00" } ?: "7F2231" else "NO DATA") to latency
+            cmd == "22099B" -> ecuOr(if (header == "7E0") vehicle.acOn?.let { "62099B" + if (it) "0100" else "0000" } ?: "7F2231" else "NO DATA") to latency
             cmd == "03" -> ecuOr(if (vehicle.storedDtcs.isEmpty()) "4300" else "43" + hex(vehicle.storedDtcs.size) + vehicle.storedDtcs.joinToString("") { dtcHex(it) }) to latency
             cmd == "07" -> ecuOr("4700") to latency
             cmd.length == 4 && cmd.startsWith("01") && cmd.substring(2).toIntOrNull(16) != null -> {
@@ -123,7 +123,7 @@ class MockObdTransport(private val vehicle: SimulatedVehicle) : ObdTransport {
             "2216E8" -> if (header == "7E0") pcm(0x62, 0x16, 0xE8, *wordBytes(42.0 * 65535 / 200)) else "NO DATA"
             "221E1C" -> if (header == "7E1") vehicle.atfC?.let { isoTp("7E9", listOf(0x62, 0x1E, 0x1C) + wordBytes(it * 16).toList()) } ?: "NO DATA" else "NO DATA"
             "2203B9" -> if (header == "7E0") vehicle.fanDutyPct?.let { pcm(0x62, 0x03, 0xB9, *wordBytes(it * 13107 / 40)) } ?: pcm(0x7F, 0x22, 0x31) else "NO DATA"
-            "22099B" -> if (header == "7E0") vehicle.acOn?.let { pcm(0x62, 0x09, 0x9B, if (it) 1 else 0) } ?: pcm(0x7F, 0x22, 0x31) else "NO DATA"
+            "22099B" -> if (header == "7E0") vehicle.acOn?.let { pcm(0x62, 0x09, 0x9B, if (it) 1 else 0, 0) } ?: pcm(0x7F, 0x22, 0x31) else "NO DATA"
             "0167" -> "NO DATA"
             else -> if (header == "7E0" && cmd.startsWith("22")) pcm(0x7F, 0x22, 0x31) else "NO DATA"
         }
