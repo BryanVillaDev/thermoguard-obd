@@ -95,11 +95,17 @@ data class SampleEntity(
     /** v8. Byte A de 22099B (0 o 1) y su respuesta original. Experimental, sin validar. */
     val acState: Int? = null,
     val acStateRawHex: String? = null,
-    /** v8. GEN_V (16E9) y GEN_FC (16E8) de la PCM, solo si el laboratorio los leyo hace poco. */
+    /** v8. GEN_V (16E9) y GEN_FC (16E8) de la PCM, solo si la lectura es reciente. */
     val genVPcm: Double? = null,
     val genFcPct: Double? = null,
     /** v8. Grupo de eventos que ocurrieron juntos (CorrelationGroup.id de la sesion). */
     val correlationEventId: Long? = null,
+    /** v9. Trama original y antiguedad de GEN_V, GEN_FC y AC_STATE en la fila. */
+    val genVRawHex: String? = null,
+    val genVAgeMs: Long? = null,
+    val genFcRawHex: String? = null,
+    val genFcAgeMs: Long? = null,
+    val acStateAgeMs: Long? = null,
 )
 
 @Entity(
@@ -231,7 +237,7 @@ data class ContextSummary(val context: String, val samples: Int, val avgC: Doubl
 
 @Database(
     entities = [SessionEntity::class, SampleEntity::class, EventEntity::class, ThermalEventEntity::class, ThermalObservationEntity::class, ElectricalEventEntity::class],
-    version = 8, exportSchema = true,
+    version = 9, exportSchema = true,
 )
 abstract class ThermoGuardDatabase : RoomDatabase() {
     abstract fun sessions(): SessionDao
@@ -241,7 +247,7 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
 
         fun get(context: Context): ThermoGuardDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ThermoGuardDatabase::class.java, "thermoguard.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 .addCallback(closeOrphans)
                 .build().also { instance = it }
         }
@@ -281,6 +287,15 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
         val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 V8_SAMPLE_COLUMNS.forEach { db.execSQL("ALTER TABLE samples ADD COLUMN $it") }
+            }
+        }
+
+        /** Columnas de v9: trama y antiguedad de GEN_V, GEN_FC y AC_STATE. Solo agrega. */
+        val V9_SAMPLE_COLUMNS = listOf("genVRawHex TEXT", "genVAgeMs INTEGER", "genFcRawHex TEXT", "genFcAgeMs INTEGER", "acStateAgeMs INTEGER")
+
+        val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                V9_SAMPLE_COLUMNS.forEach { db.execSQL("ALTER TABLE samples ADD COLUMN $it") }
             }
         }
 

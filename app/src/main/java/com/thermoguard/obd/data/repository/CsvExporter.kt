@@ -17,7 +17,9 @@ object CsvExporter {
             "voltage_atrv_raw,voltage_atrv_v,voltage_atrv_timestamp,voltage_ecu_v,voltage_ecu_timestamp,voltage_delta_v," +
             "voltage_source,voltage_age_ms,voltage_sample_id,electrical_event_id," +
             // v8: lecturas experimentales de la PCM (sin validar) y coincidencias en el tiempo. Al final, sin reordenar.
-            "fan_duty_raw_hex,fan_duty_age_ms,ac_state,ac_state_raw_hex,gen_v_pcm,gen_fc_pct,correlation_event_id"
+            "fan_duty_raw_hex,fan_duty_age_ms,ac_state,ac_state_raw_hex,gen_v_pcm,gen_fc_pct,correlation_event_id," +
+            // v9: trama original y antiguedad del alternador y del compresor.
+            "gen_v_raw_hex,gen_v_age_ms,gen_fc_raw_hex,gen_fc_age_ms,ac_state_age_ms"
 
     fun toCsv(samples: List<SampleEntity>, zone: ZoneId = ZoneId.systemDefault()): String =
         buildString {
@@ -66,7 +68,12 @@ object CsvExporter {
                 append(s.acStateRawHex?.let(::text).orEmpty()).append(',')
                 append(num(s.genVPcm, 3)).append(',')
                 append(num(s.genFcPct, 1)).append(',')
-                append(s.correlationEventId?.toString().orEmpty()).append('\n')
+                append(s.correlationEventId?.toString().orEmpty()).append(',')
+                append(s.genVRawHex?.let(::text).orEmpty()).append(',')
+                append(s.genVAgeMs?.toString().orEmpty()).append(',')
+                append(s.genFcRawHex?.let(::text).orEmpty()).append(',')
+                append(s.genFcAgeMs?.toString().orEmpty()).append(',')
+                append(s.acStateAgeMs?.toString().orEmpty()).append('\n')
             }
         }
 

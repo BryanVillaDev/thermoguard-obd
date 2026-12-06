@@ -7,6 +7,11 @@ import com.thermoguard.obd.data.database.SampleEntity
 import com.thermoguard.obd.data.repository.CsvExporter
 import com.thermoguard.obd.data.repository.toEntity
 import com.thermoguard.obd.data.repository.withElectrical
+import com.thermoguard.obd.data.repository.withExperimental
+import com.thermoguard.obd.core.fan.ExperimentalSnapshot
+import com.thermoguard.obd.core.obd.Elm327Parser
+import com.thermoguard.obd.core.obd.Metric
+import com.thermoguard.obd.core.obd.PidDecoder
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.ZoneOffset
@@ -32,7 +37,8 @@ class CsvExporterTest {
                 "fan_cycle_inferred,fan_inference_evidence,fan_requested_duty_pct,predicted_temp_60s,thermal_anomaly," +
                 "voltage_atrv_raw,voltage_atrv_v,voltage_atrv_timestamp,voltage_ecu_v,voltage_ecu_timestamp,voltage_delta_v," +
                 "voltage_source,voltage_age_ms,voltage_sample_id,electrical_event_id," +
-                "fan_duty_raw_hex,fan_duty_age_ms,ac_state,ac_state_raw_hex,gen_v_pcm,gen_fc_pct,correlation_event_id",
+                "fan_duty_raw_hex,fan_duty_age_ms,ac_state,ac_state_raw_hex,gen_v_pcm,gen_fc_pct,correlation_event_id," +
+                "gen_v_raw_hex,gen_v_age_ms,gen_fc_raw_hex,gen_fc_age_ms,ac_state_age_ms",
             first,
         )
     }
@@ -42,7 +48,7 @@ class CsvExporterTest {
         Locale.setDefault(Locale.forLanguageTag("es-CO")) // usa coma decimal; el CSV no debe
         try {
             val row = CsvExporter.toCsv(listOf(sample(null, 812.0)), ZoneOffset.ofHours(-5)).lines()[1]
-            assertEquals("1969-12-31T19:00:00-05:00,,812,,35.3,14.10,0.50,NORMAL,OK,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,", row)
+            assertEquals("1969-12-31T19:00:00-05:00,,812,,35.3,14.10,0.50,NORMAL,OK,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,", row)
         } finally {
             Locale.setDefault(previous)
         }
@@ -52,7 +58,7 @@ class CsvExporterTest {
         val row = CsvExporter.toCsv(listOf(sample(98.5, null)), ZoneOffset.UTC).lines()[1].split(',')
         assertEquals("98.5", row[1])
         assertEquals("", row[2])
-        assertEquals(42, row.size)
+        assertEquals(47, row.size)
     }
 
     @Test fun electricalColumnsKeepEachSourceApart() {
@@ -129,5 +135,38 @@ class CsvExporterTest {
         val empty = columns(CsvExporter.toCsv(listOf(sample(92.0, 800.0)), ZoneOffset.UTC), 1)
         listOf("fan_requested_duty_pct", "fan_duty_raw_hex", "fan_duty_age_ms", "ac_state", "ac_state_raw_hex", "gen_v_pcm", "gen_fc_pct", "correlation_event_id")
             .forEach { assertEquals(it, "", empty[it]) }
+    }
+
+    /**
+     * v9: lo que el sondeo deja en el snapshot llega a la fila (GEN_V, GEN_FC, AC_STATE con trama y antiguedad).
+     * Tramas reales de este carro, como las entrega el sondeo con ATH0.
+     */
+    @Test fun polledExperimentalReadingsReachTheCsv() {
+        fun dec(m: Metric, raw: String) = PidDecoder.decodeResponse(m, Elm327Parser.parse(raw, m.command))!!
+        val snap = ExperimentalSnapshot(
+            fanPct = dec(Metric.FAN_DUTY, "6203B937E0\r\r"), fanAt = 9_000, fanRaw = "6203B937E0",
+            genV = dec(Metric.GEN_V, "6216E90065\r\r"), genVAt = 8_000, genVRaw = "6216E90065",
+            genFcPct = dec(Metric.GEN_FC, "6216E85311\r\r"), genFcAt = 7_500, genFcRaw = "6216E85311",
+            acValue = dec(Metric.AC_STATE, "62099B0400\r\r"), acAt = 9_500, acRaw = "62099B0400",
+        )
+        val c = columns(CsvExporter.toCsv(listOf(sample(92.0, 800.0, 10_000).withExperimental(snap, 10_000, null)), ZoneOffset.UTC), 1)
+        assertEquals("43.65", c["fan_requested_duty_pct"])
+        assertEquals("12.625", c["gen_v_pcm"])
+        assertEquals("6216E90065", c["gen_v_raw_hex"])
+        assertEquals("2000", c["gen_v_age_ms"])
+        assertEquals("64.9", c["gen_fc_pct"])
+        assertEquals("6216E85311", c["gen_fc_raw_hex"])
+        assertEquals("2500", c["gen_fc_age_ms"])
+        // 04 no es 00 ni 01: desconocido (vacio), con la trama completa y su antiguedad.
+        assertEquals("", c["ac_state"])
+        assertEquals("62099B0400", c["ac_state_raw_hex"])
+        assertEquals("500", c["ac_state_age_ms"])
+        val on = snap.copy(acValue = 1.0, acRaw = "62099B0100")
+        assertEquals("1", columns(CsvExporter.toCsv(listOf(sample(92.0, 800.0, 10_000).withExperimental(on, 10_000, null)), ZoneOffset.UTC), 1)["ac_state"])
+
+        // Pasados 10 s sin lectura nueva, las celdas quedan vacias: nada viejo como medicion nueva.
+        val old = columns(CsvExporter.toCsv(listOf(sample(92.0, 800.0, 25_000).withExperimental(snap, 25_000, null)), ZoneOffset.UTC), 1)
+        listOf("fan_requested_duty_pct", "fan_duty_raw_hex", "gen_v_pcm", "gen_v_raw_hex", "gen_v_age_ms", "gen_fc_pct", "gen_fc_raw_hex",
+            "ac_state", "ac_state_raw_hex", "ac_state_age_ms").forEach { assertEquals(it, "", old[it]) }
     }
 }

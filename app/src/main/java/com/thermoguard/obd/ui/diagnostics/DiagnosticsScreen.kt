@@ -109,7 +109,7 @@ fun DiagnosticsScreen() {
 
         Card("Sensores disponibles") {
             val supported = state.supportedPids
-            Metric.entries.filter { it != Metric.ADAPTER_VOLTAGE }.forEachIndexed { i, m ->
+            Metric.entries.filter { it != Metric.ADAPTER_VOLTAGE && it != Metric.GEN_V && it != Metric.GEN_FC }.forEachIndexed { i, m ->
                 val (label, color) = when {
                     supported == null -> "Sin detectar" to Tg.TextSecondary
                     m == Metric.ATF_TEMP -> state.atfHeader?.let { h -> "Responde (${if (h == "7E1") "TCM" else "PCM"} $h)" to Tg.Teal }

@@ -14,6 +14,9 @@ enum class SignalType(val label: String) {
     ECU_VOLTAGE_DROP("Caída de voltaje en ralentí"),
     ECU_VOLTAGE_RECOVERY("El voltaje volvió a su línea base"),
     THERMAL_RECOVERY("Recuperación térmica"),
+    THERMAL_RECOVERY_IDLE("Recuperación térmica en ralentí"),
+    THERMAL_RECOVERY_MOVING("Recuperación térmica en movimiento"),
+    IDLE_TEMP_RISE("Subió el refrigerante en ralentí"),
 }
 
 /**
@@ -58,6 +61,8 @@ class CorrelationDetector {
     private val genFc = ArrayDeque<Pair<Long, Double>>()
     /** Caida pendiente de recuperacion: fuente, linea base y su hora. */
     private var pendingDrop: Triple<String, Double, Long>? = null
+    /** Minimo del refrigerante desde que empezo el ralenti actual. */
+    private var idleLow: Pair<Long, Double>? = null
 
     /** Todos los grupos de la sesion (los de una sola senal tambien, para no perderlas). */
     val all: List<CorrelationGroup> get() = groups.toList()
@@ -113,10 +118,29 @@ class CorrelationDetector {
             String.format(Locale.US, "%.2f V frente a %.2f V de base (%s)", valueV, base, source)))
     }
 
-    /** Cierre de una recuperacion de ThermalIntelligence (en el minimo alcanzado). */
-    fun onThermalRecovery(at: Long, typeLabel: String, peakC: Double, minC: Double): CorrelationGroup =
-        add(CorrelationSignal(SignalType.THERMAL_RECOVERY, at, mapOf("peak_c" to peakC, "min_c" to minC), null, null,
+    /**
+     * Cierre de una recuperacion de ThermalIntelligence (en el minimo alcanzado). [idle]: true en ralenti o a muy
+     * baja velocidad, false en movimiento, null si fue mixta o indeterminada.
+     */
+    fun onThermalRecovery(at: Long, typeLabel: String, peakC: Double, minC: Double, idle: Boolean? = null): CorrelationGroup {
+        val type = when (idle) { true -> SignalType.THERMAL_RECOVERY_IDLE; false -> SignalType.THERMAL_RECOVERY_MOVING; null -> SignalType.THERMAL_RECOVERY }
+        return add(CorrelationSignal(type, at, mapOf("peak_c" to peakC, "min_c" to minC), null, null,
             String.format(Locale.US, "%s: %.0f a %.0f °C", typeLabel, peakC, minC)))
+    }
+
+    /**
+     * Cada lectura valida del refrigerante. En ralenti ([idle]: detenido con el motor en marcha), IDLE_TEMP_RISE
+     * cuando sube [IDLE_RISE_C] o mas sobre el minimo de ese ralenti; luego se mide desde el valor nuevo.
+     */
+    fun onCoolant(at: Long, coolantC: Double, idle: Boolean): CorrelationGroup? {
+        if (!idle) { idleLow = null; return null }
+        val low = idleLow
+        if (low == null || coolantC < low.second) { idleLow = at to coolantC; return null }
+        if (coolantC - low.second < IDLE_RISE_C) return null
+        idleLow = at to coolantC
+        return add(CorrelationSignal(SignalType.IDLE_TEMP_RISE, at, mapOf("from_c" to low.second, "coolant_c" to coolantC), null, null,
+            String.format(Locale.US, "%.0f a %.0f °C en %d s detenido", low.second, coolantC, (at - low.first) / 1000)))
+    }
 
     /** Agrega la senal al grupo abierto si cae en su ventana; si no, abre otro. Devuelve el grupo actualizado. */
     private fun add(s: CorrelationSignal): CorrelationGroup {
@@ -134,6 +158,7 @@ class CorrelationDetector {
         const val GEN_FC_JUMP = 15.0
         const val GEN_FC_WINDOW_MS = 10_000L
         const val RECOVERY_V = 0.15
+        const val IDLE_RISE_C = 2.0
         const val MAX_GROUPS = 500
     }
 }

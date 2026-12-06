@@ -50,4 +50,20 @@ class MigrationTest {
             assertEquals(name, roomType, type)
         }
     }
+
+    /** 8 a 9: solo agrega la trama y la antiguedad de GEN_V, GEN_FC y AC_STATE; el historial queda intacto. */
+    @Test fun migration8to9OnlyAddsTheNewSampleColumns() {
+        val (db, sql) = record()
+        ThermoGuardDatabase.MIGRATION_8_9.migrate(db)
+        assertEquals(8, ThermoGuardDatabase.MIGRATION_8_9.startVersion)
+        assertEquals(9, ThermoGuardDatabase.MIGRATION_8_9.endVersion)
+        sql.forEach { assertTrue(it, it.startsWith("ALTER TABLE samples ADD COLUMN ")) }
+        val added = sql.associate { it.removePrefix("ALTER TABLE samples ADD COLUMN ").split(' ').let { (n, t) -> n to t } }
+        assertEquals(
+            mapOf("genVRawHex" to "TEXT", "genVAgeMs" to "INTEGER", "genFcRawHex" to "TEXT", "genFcAgeMs" to "INTEGER", "acStateAgeMs" to "INTEGER"),
+            added,
+        )
+        val fields = SampleEntity::class.java.declaredFields.associateBy { it.name }
+        for (name in added.keys) assertTrue("SampleEntity no tiene $name", name in fields)
+    }
 }

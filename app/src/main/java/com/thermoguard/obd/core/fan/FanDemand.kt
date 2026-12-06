@@ -22,11 +22,13 @@ data class ExperimentalSnapshot(
     val acValue: Double? = null,
     val acAt: Long? = null,
     val acRaw: String? = null,
-    /** GEN_V (16E9) y GEN_FC (16E8) solo llegan desde el laboratorio (en vivo o prueba guiada). */
+    /** GEN_V (16E9) y GEN_FC (16E8): sondeo del tablero (o laboratorio), con su trama original. Experimentales. */
     val genV: Double? = null,
     val genVAt: Long? = null,
+    val genVRaw: String? = null,
     val genFcPct: Double? = null,
     val genFcAt: Long? = null,
+    val genFcRaw: String? = null,
     /** La CALID de la PCM leida al conectar (0904): clave de los DID recordados. */
     val calibration: String? = null,
 )

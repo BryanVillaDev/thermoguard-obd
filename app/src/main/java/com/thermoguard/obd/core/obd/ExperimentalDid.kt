@@ -47,6 +47,8 @@ class ExperimentalGate {
 
     private val status = mutableMapOf<Metric, Status>()
     private val failures = mutableMapOf<Metric, Int>()
+    /** Respondieron positivo alguna vez en esta conexion. */
+    private val everPositive = mutableSetOf<Metric>()
 
     fun status(m: Metric): Status = status[m] ?: Status.NOT_PROBED
     fun active(m: Metric) = status(m) == Status.ACTIVE
@@ -55,6 +57,7 @@ class ExperimentalGate {
     fun onProbe(m: Metric, positive: Boolean) {
         status[m] = if (positive) Status.ACTIVE else Status.NO_READING
         failures[m] = 0
+        if (positive) everPositive += m
     }
 
     /** Resultado de una lectura del sondeo. Devuelve si sigue activa. */
@@ -62,6 +65,7 @@ class ExperimentalGate {
         if (status(m) != Status.ACTIVE) return false
         // Si la ECU entera calla (llave en ACC, arranque, enlace caido) el fallo no es del DID: no cuenta.
         if (!positive && !ecuAlive) return true
+        if (positive) everPositive += m
         failures[m] = if (positive) 0 else (failures[m] ?: 0) + 1
         if ((failures[m] ?: 0) >= MAX_FAILURES) status[m] = Status.NO_READING
         return active(m)
@@ -69,8 +73,27 @@ class ExperimentalGate {
 
     fun failures(m: Metric) = failures[m] ?: 0
 
+    /**
+     * La ECU vuelve a contestar tras un silencio general (ACC, arranque, enlace caido sin desconectar). Las que
+     * respondieron antes (en esta conexion o recordadas para este perfil) y quedaron sin lectura vuelven al sondeo
+     * con la cuenta en cero: una oportunidad por ciclo. Si fallan 3 veces con la ECU viva, vuelven a salir.
+     */
+    fun onEcuRecovered(remembered: Set<Metric>): Set<Metric> =
+        status.filter { (m, s) -> s == Status.NO_READING && (m in everPositive || m in remembered) }.keys
+            .onEach { status[it] = Status.ACTIVE; failures[it] = 0 }.toSet()
+
     companion object {
         const val MAX_FAILURES = 3
+
+        /** Experimentales del tablero, en el orden en que se sondean al conectar. */
+        val POLLED = listOf(Metric.FAN_DUTY, Metric.GEN_V, Metric.GEN_FC, Metric.AC_STATE)
+
+        /**
+         * Que sondear una vez al conectar. Ventilador y alternador siempre (respondieron en este BL y OBDb los
+         * documenta); el compresor solo si ya respondio para este perfil de ECU, o en un reintento del laboratorio.
+         */
+        fun connectProbes(remembered: Set<Metric>, retry: Boolean = false): List<Metric> =
+            POLLED.filter { it != Metric.AC_STATE || retry || it in remembered }
     }
 }
 
@@ -92,6 +115,14 @@ object ExperimentalMemory {
 
     /** Lo recordado para esta calibracion; sin calibracion leida no se recuerda nada. */
     fun remembered(text: String?, calid: String?): Set<Metric> = calid?.let { parse(text)[it] }.orEmpty()
+
+    /** Perfil de la ECU: la CALID (0904) y el CVN de la PCM (0906, "CVN:9EBD2E6C"). Cualquiera de los dos basta. */
+    fun remembered(text: String?, keys: List<String>): Set<Metric> = keys.flatMap { remembered(text, it) }.toSet()
+
+    /** Guarda la metrica bajo todas las claves leidas del perfil, para encontrarla aunque una no conteste. */
+    fun remember(text: String?, keys: List<String>, metric: Metric): String = keys.fold(text.orEmpty()) { t, k -> remember(t, k, metric) }
+
+    fun cvnKey(cvn: String) = "CVN:$cvn"
 
     fun remember(text: String?, calid: String, metric: Metric): String {
         val m = parse(text).toMutableMap()

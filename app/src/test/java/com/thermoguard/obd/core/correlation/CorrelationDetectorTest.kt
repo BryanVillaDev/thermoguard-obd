@@ -87,4 +87,21 @@ class CorrelationDetectorTest {
         }
         assertTrue(d.all.first().text.contains("ocurrieron juntos", ignoreCase = true))
     }
+
+    /** Subida en ralenti desde el minimo de ese ralenti; en movimiento no cuenta. Recuperaciones por contexto. */
+    @Test fun idleRiseAndRecoveriesBySetting() {
+        val d = CorrelationDetector()
+        assertNull(d.onCoolant(0, 95.0, idle = true))
+        assertNull(d.onCoolant(2_000, 94.0, idle = true)) // nuevo minimo
+        assertNull(d.onCoolant(4_000, 95.5, idle = true))
+        val rise = d.onCoolant(6_000, 96.0, idle = true)!!.signals.last()
+        assertEquals(SignalType.IDLE_TEMP_RISE, rise.type)
+        assertEquals(94.0, rise.values["from_c"]!!, 0.0)
+        assertNull(d.onCoolant(8_000, 97.0, idle = true)) // se mide desde 96 ahora
+        assertNull(d.onCoolant(10_000, 99.0, idle = false)) // en movimiento: nada
+        assertNull(d.onCoolant(12_000, 101.0, idle = true)) // ralenti nuevo: arranca en 101
+        assertEquals(SignalType.THERMAL_RECOVERY_IDLE, d.onThermalRecovery(60_000, "x", 101.0, 97.0, idle = true).signals.last().type)
+        assertEquals(SignalType.THERMAL_RECOVERY_MOVING, d.onThermalRecovery(200_000, "x", 99.0, 94.0, idle = false).signals.last().type)
+        assertEquals(SignalType.THERMAL_RECOVERY, d.onThermalRecovery(400_000, "x", 99.0, 94.0).signals.last().type)
+    }
 }

@@ -22,19 +22,23 @@ fun SampleEntity.withElectrical(r: ElectricalRow) = copy(
 )
 
 /**
- * Columnas experimentales de la fila (v8): el valor original de la PCM con su trama y su antiguedad. Despues de
- * [com.thermoguard.obd.core.fan.FanDemand.LOST_MS] (o 10 s para GEN_V y GEN_FC) la celda queda vacia: nunca un valor viejo como actual.
+ * Columnas experimentales de la fila (v8 y v9): el valor original de la PCM con su trama y su antiguedad. Pasado
+ * [com.thermoguard.obd.core.fan.FanDemand.STALE_MS] la celda queda vacia: nunca un valor viejo como medicion nueva.
  */
 fun SampleEntity.withExperimental(e: com.thermoguard.obd.core.fan.ExperimentalSnapshot, now: Long, correlationId: Long?): SampleEntity {
-    val lost = com.thermoguard.obd.core.fan.FanDemand.LOST_MS
     val stale = com.thermoguard.obd.core.fan.FanDemand.STALE_MS
-    val fanAge = e.fanAt?.let { now - it }?.takeIf { it <= lost }
-    val acAge = e.acAt?.let { now - it }?.takeIf { it <= lost }
+    fun age(at: Long?) = at?.let { now - it }?.takeIf { it in 0..stale }
+    val fanAge = age(e.fanAt)
+    val acAge = age(e.acAt)
+    val genVAge = age(e.genVAt)
+    val genFcAge = age(e.genFcAt)
     return copy(
         fanDutyPct = e.fanPct.takeIf { fanAge != null }, fanDutyRawHex = e.fanRaw.takeIf { fanAge != null }, fanDutyAgeMs = fanAge,
-        acState = e.acValue?.toInt().takeIf { acAge != null }, acStateRawHex = e.acRaw.takeIf { acAge != null },
-        genVPcm = e.genV.takeIf { e.genVAt?.let { now - it <= stale } == true },
-        genFcPct = e.genFcPct.takeIf { e.genFcAt?.let { now - it <= stale } == true },
+        // 00 y 01 son la interpretacion experimental; otro valor queda vacio (desconocido) con la trama completa.
+        acState = e.acValue?.takeIf { acAge != null && (it == 0.0 || it == 1.0) }?.toInt(),
+        acStateRawHex = e.acRaw.takeIf { acAge != null }, acStateAgeMs = acAge,
+        genVPcm = e.genV.takeIf { genVAge != null }, genVRawHex = e.genVRaw.takeIf { genVAge != null }, genVAgeMs = genVAge,
+        genFcPct = e.genFcPct.takeIf { genFcAge != null }, genFcRawHex = e.genFcRaw.takeIf { genFcAge != null }, genFcAgeMs = genFcAge,
         correlationEventId = correlationId,
     )
 }

@@ -112,4 +112,97 @@ class ExperimentalDidTest {
         // Nombres desconocidos o metricas no experimentales se ignoran.
         assertEquals(setOf(Metric.AC_STATE), ExperimentalMemory.remembered("X=AC_STATE,COOLANT,BOGUS", "X"))
     }
+
+    /** Tramas reales del alternador (PCM 7E8), con ATH1 en el laboratorio y con ATH0 en el sondeo. */
+    @Test fun realAlternatorFramesDecode() {
+        val genV = LabClassifier.classify(MazdaLabCatalog.byKey.getValue("PCM_16E9"), parse("2216E9", "7E8056216E90065\r\r"))
+        assertEquals(ValidationStatus.CANDIDATE_DECODED, genV.status)
+        assertEquals(12.625, genV.values["GEN_V"]!!, 1e-9)
+        val genFc = LabClassifier.classify(MazdaLabCatalog.byKey.getValue("PCM_16E8"), parse("2216E8", "7E8056216E85311\r\r"))
+        assertEquals(ValidationStatus.CANDIDATE_DECODED, genFc.status)
+        assertEquals(64.8966, genFc.values["GEN_FC"]!!, 1e-4)
+        // Lo mismo por el sondeo del tablero (ATH0), con y sin el PCI que muestran algunos clones.
+        assertEquals(12.625, PidDecoder.decodeResponse(Metric.GEN_V, parse("2216E9", "6216E90065\r\r"))!!, 1e-9)
+        assertEquals(12.625, PidDecoder.decodeResponse(Metric.GEN_V, parse("2216E9", "056216E90065\r\r"))!!, 1e-9)
+        assertEquals(64.8966, PidDecoder.decodeResponse(Metric.GEN_FC, parse("2216E8", "6216E85311\r\r"))!!, 1e-4)
+        assertEquals("2216E9", Metric.GEN_V.command)
+        assertEquals("2216E8", Metric.GEN_FC.command)
+        assertTrue(Elm327Client.isReadOnly(Metric.GEN_V.command))
+        assertTrue(Elm327Client.isReadOnly(Metric.GEN_FC.command))
+    }
+
+    /** Cabeceras inesperadas o respuestas cruzadas nunca se convierten en un valor. */
+    @Test fun unexpectedHeadersOrOtherModulesAreRejected() {
+        val bad = listOf(
+            "7E8056216E90065\r\r", // con cabecera: el sondeo usa ATH0, asi que algo cambio en el adaptador
+            "7E9056216E90065\r\r", // otro modulo (TCM)
+            "6216E90065\r6216E90066\r\r", // dos modulos contestan (el clon no respeta la cabecera fisica)
+            "6216E80065\r\r", // otro DID (GEN_FC en la consulta de GEN_V)
+            "7F2231\r\r",
+        )
+        for (raw in bad) assertNull(raw, PidDecoder.decodeResponse(Metric.GEN_V, parse("2216E9", raw)))
+        // En el laboratorio (ATH1) se exige el 7E8: contesto 7E9 a una consulta de la PCM.
+        val lab = LabClassifier.classify(MazdaLabCatalog.byKey.getValue("PCM_16E9"), parse("2216E9", "7E9056216E90065\r\r"))
+        assertFalse(lab.status.responded)
+    }
+
+    /** El perfil de la ECU se reconoce por la CALID o por el CVN: si el 0904 no contesta, el CVN basta. */
+    @Test fun capabilitiesPersistPerEcuProfile() {
+        val calid = "LFKGE0000LFXA050"
+        val cvn = ExperimentalMemory.cvnKey("9EBD2E6C")
+        var text: String? = null
+        for (m in listOf(Metric.FAN_DUTY, Metric.GEN_V, Metric.GEN_FC, Metric.AC_STATE)) text = ExperimentalMemory.remember(text, listOf(calid, cvn), m)
+        val all = setOf(Metric.FAN_DUTY, Metric.GEN_V, Metric.GEN_FC, Metric.AC_STATE)
+        assertEquals(all, ExperimentalMemory.remembered(text, listOf(calid)))
+        assertEquals(all, ExperimentalMemory.remembered(text, listOf(cvn))) // 0904 con NO DATA
+        assertTrue(ExperimentalMemory.remembered(text, listOf("CVN:00000000")).isEmpty()) // otra PCM
+        assertTrue(ExperimentalMemory.remembered(text, emptyList()).isEmpty())
+        // Lo guardado sobrevive al texto de las preferencias (formato y lectura).
+        assertEquals(text, ExperimentalMemory.format(ExperimentalMemory.parse(text)))
+        // Al conectar: ventilador y alternador siempre; el compresor solo si ya respondio para este perfil.
+        assertEquals(listOf(Metric.FAN_DUTY, Metric.GEN_V, Metric.GEN_FC), ExperimentalGate.connectProbes(emptySet()))
+        assertEquals(listOf(Metric.FAN_DUTY, Metric.GEN_V, Metric.GEN_FC, Metric.AC_STATE), ExperimentalGate.connectProbes(all))
+    }
+
+    /** Apagar y encender con el adaptador conectado: la ECU calla, nada cuenta como fallo y todo vuelve. */
+    @Test fun ignitionCycleRestoresPolling() {
+        val g = ExperimentalGate()
+        ExperimentalGate.POLLED.forEach { g.onProbe(it, positive = true) }
+        // Llave en ACC o apagado: 30 lecturas sin respuesta con la ECU callada.
+        repeat(30) { ExperimentalGate.POLLED.forEach { m -> assertTrue(g.onPoll(m, false, ecuAlive = false)) } }
+        ExperimentalGate.POLLED.forEach { assertTrue(g.active(it)); assertEquals(0, g.failures(it)) }
+        // Si aun asi alguna salio (sondeo al conectar justo en el arranque), vuelve cuando la ECU contesta otra vez.
+        repeat(3) { g.onPoll(Metric.GEN_FC, false, ecuAlive = true) }
+        assertFalse(g.active(Metric.GEN_FC))
+        assertEquals(setOf(Metric.GEN_FC), g.onEcuRecovered(emptySet()))
+        assertTrue(g.active(Metric.GEN_FC))
+        assertEquals(0, g.failures(Metric.GEN_FC))
+    }
+
+    /** Bluetooth caido: la conexion nueva empieza con otro gate y recupera lo recordado sin pasar por el laboratorio. */
+    @Test fun bluetoothReconnectRestoresRememberedPolling() {
+        val text = ExperimentalMemory.remember(null, listOf("CVN:9EBD2E6C"), Metric.AC_STATE)
+        val remembered = ExperimentalMemory.remembered(text, listOf("CVN:9EBD2E6C"))
+        val g = ExperimentalGate() // conexion nueva
+        val probes = ExperimentalGate.connectProbes(remembered)
+        assertTrue(Metric.AC_STATE in probes)
+        // El sondeo al conectar cayo en el arranque (NO DATA): queda sin lectura, pero vuelve al recuperarse la ECU.
+        probes.forEach { g.onProbe(it, positive = it != Metric.AC_STATE) }
+        assertFalse(g.active(Metric.AC_STATE))
+        assertEquals(setOf(Metric.AC_STATE), g.onEcuRecovered(remembered))
+        assertTrue(g.active(Metric.AC_STATE))
+    }
+
+    /** Un fallo real y persistente (ECU viva) no se oculta: sale del sondeo y no vuelve sin un nuevo ciclo. */
+    @Test fun realPersistentFailureIsNotHidden() {
+        val g = ExperimentalGate()
+        g.onProbe(Metric.GEN_V, positive = true)
+        repeat(3) { g.onPoll(Metric.GEN_V, false, ecuAlive = true) }
+        assertEquals(ExperimentalGate.Status.NO_READING, g.status(Metric.GEN_V))
+        assertFalse(g.onPoll(Metric.GEN_V, true, ecuAlive = true)) // fuera del sondeo, nada cuenta
+        // Uno que nunca respondio ni esta recordado no vuelve con la ECU.
+        g.onProbe(Metric.AC_STATE, positive = false)
+        assertEquals(setOf(Metric.GEN_V), g.onEcuRecovered(emptySet()))
+        assertFalse(g.active(Metric.AC_STATE))
+    }
 }

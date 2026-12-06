@@ -12,7 +12,7 @@ enum class Metric(
     RPM(0x0C, "RPM", "rpm", 1500),
     SPEED(0x0D, "Velocidad", "km/h", 1500),
     ENGINE_LOAD(0x04, "Carga motor", "%", 2000),
-    ECU_VOLTAGE(0x42, "Voltaje ECU", "V", 5000),
+    ECU_VOLTAGE(0x42, "Voltaje ECU", "V", 2500),
     INTAKE_TEMP(0x0F, "Temp. admision", "°C", 8000),
     OIL_TEMP(0x5C, "Temp. aceite", "°C", 8000),
 
@@ -32,15 +32,21 @@ enum class Metric(
      * Demanda de la PCM al electroventilador (DID 03B9, 7E0 a 7E8). Experimental: solo entra al sondeo si
      * respondio positivo en esta conexion y nunca decide alertas ni el estado termico.
      */
-    FAN_DUTY(-3, "Demanda electroventilador (PCM)", "%", 2500),
+    FAN_DUTY(-3, "Demanda electroventilador (PCM)", "%", 1500),
 
     /** Estado del compresor del A/C segun OBDb (DID 099B, byte A: 0 apagado, 1 encendido). Experimental. */
-    AC_STATE(-4, "Compresor A/C", "", 3000);
+    AC_STATE(-4, "Compresor A/C", "", 2500),
+
+    /** Voltaje de salida del generador calculado por la PCM (DID 16E9, uint16BE / 8). Experimental. */
+    GEN_V(-5, "Voltaje alternador (PCM)", "V", 4000),
+
+    /** Duty de la bobina de campo del generador (DID 16E8, uint16BE x 200 / 65535). Experimental. */
+    GEN_FC(-6, "Excitación alternador (PCM)", "%", 4000);
 
     val command: String get() = when (this) {
         ADAPTER_VOLTAGE -> "ATRV"
         ATF_TEMP -> ATF_DID_COMMAND
-        FAN_DUTY, AC_STATE -> "22%04X".format(experimentalDid!!)
+        FAN_DUTY, AC_STATE, GEN_V, GEN_FC -> "22%04X".format(experimentalDid!!)
         else -> "01%02X".format(pid)
     }
 
@@ -48,6 +54,8 @@ enum class Metric(
     val experimentalDid: Int? get() = when (this) {
         FAN_DUTY -> 0x03B9
         AC_STATE -> 0x099B
+        GEN_V -> 0x16E9
+        GEN_FC -> 0x16E8
         else -> null
     }
 
@@ -85,6 +93,8 @@ object PidDecoder {
             // OBDb MAZDA3_COOLING_FAN_DUTY: uint16BE x 40 / 13107. Sin tope: mas de 100 % se conserva y se marca.
             Metric.FAN_DUTY -> if (need(2)) (d[0] * 256 + d[1]) * 40.0 / 13107.0 else null
             Metric.AC_STATE -> if (need(1)) d[0].toDouble() else null
+            Metric.GEN_V -> if (need(2)) (d[0] * 256 + d[1]) / 8.0 else null
+            Metric.GEN_FC -> if (need(2)) (d[0] * 256 + d[1]) * 200.0 / 65535.0 else null
         }
     }
 
