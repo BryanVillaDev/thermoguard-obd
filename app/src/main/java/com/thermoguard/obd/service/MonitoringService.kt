@@ -51,6 +51,7 @@ import com.thermoguard.obd.core.telemetry.DataQuality
 import com.thermoguard.obd.core.telemetry.PollingScheduler
 import com.thermoguard.obd.core.telemetry.TripDistance
 import com.thermoguard.obd.core.telemetry.VehicleOffDetector
+import com.thermoguard.obd.core.telemetry.ArrivalDetector
 import com.thermoguard.obd.core.telemetry.Sample
 import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
 import com.thermoguard.obd.core.thermal.DrivingContext
@@ -129,6 +130,7 @@ class MonitoringService : Service() {
     private var trip = TripDistance()
     /** Solo en sesiones reales: el simulador no se apaga solo. */
     private var offDetector: VehicleOffDetector? = null
+    private var arrival = ArrivalDetector()
     /** 0142 y ATRV por separado, su comparacion y los eventos electricos de la sesion. */
     private var electrical = ElectricalMonitoringEngine()
     private var recorder: SessionRecorder? = null
@@ -201,6 +203,13 @@ class MonitoringService : Service() {
             }
             ACTION_SYNC_OVERLAY -> scope.launch { syncOverlay() }
             ACTION_RETRY_EXPERIMENTAL -> scope.launch { experimentalRetryRequested = true }
+            ACTION_KEEP_RECORDING -> scope.launch {
+                if (!MonitorRepository.state.value.extendedRecording) event("KEEP_RECORDING", "El usuario pidió seguir grabando tras la llegada")
+                // Cuenta desde ahora: al menos 5 min aunque el motor ya este apagado.
+                offDetector?.onEngineData(System.currentTimeMillis())
+                MonitorRepository.update { it.copy(arrivalOffer = false, extendedRecording = true) }
+            }
+            ACTION_DISMISS_ARRIVAL -> scope.launch { MonitorRepository.update { it.copy(arrivalOffer = false) } }
             else -> if (!MonitorRepository.state.value.running) { stopSelf(); return START_NOT_STICKY }
         }
         return START_NOT_STICKY
@@ -224,6 +233,7 @@ class MonitoringService : Service() {
             engine.config = settings.thermal
             engine.reset()
             trip = TripDistance()
+            arrival = ArrivalDetector()
             electrical = ElectricalMonitoringEngine()
             fanSession = FanSession()
             correlation = CorrelationDetector()
@@ -430,6 +440,8 @@ class MonitoringService : Service() {
                             }
                         }
                         lastCoolantOk = ts
+                        // Grabacion extendida: con contacto puesto (la ECU contesta) cuenta como vivo aunque las RPM sean 0.
+                        if (MonitorRepository.state.value.extendedRecording) offDetector?.onEngineData(ts)
                     } else if (!ecuSilent && ts - lastCoolantOk > ECU_SILENT_MS) {
                         ecuSilent = true
                         fanSession.onGap()
@@ -437,7 +449,16 @@ class MonitoringService : Service() {
                 }
                 Metric.SPEED, Metric.RPM -> {
                     engine.onVehicleContext(snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts), ts)
-                    if (m == Metric.SPEED) trip.onSpeed(v, ts) else offDetector?.onRpm(v, ts)
+                    if (m == Metric.SPEED) {
+                        trip.onSpeed(v, ts)
+                        if (arrival.onSpeed(v, ts)) {
+                            event("ARRIVAL", "Llegada: velocidad 0 sostenida tras rodar")
+                            if (!MonitorRepository.state.value.extendedRecording) MonitorRepository.update { it.copy(arrivalOffer = true) }
+                        }
+                        if (v != null && v >= ArrivalDetector.MOVING_KMH && MonitorRepository.state.value.arrivalOffer) {
+                            MonitorRepository.update { it.copy(arrivalOffer = false) }
+                        }
+                    } else offDetector?.onRpm(v, ts)
                 }
                 Metric.DISTANCE_SINCE_CLEAR -> trip.onDistanceSinceClear(v, ts)
                 else -> {}
@@ -971,6 +992,9 @@ class MonitoringService : Service() {
         const val ACTION_SYNC_OVERLAY = "com.thermoguard.obd.SYNC_OVERLAY"
         /** Reintento manual (desde el laboratorio) de FAN_DUTY y AC_STATE en el sondeo del tablero. */
         const val ACTION_RETRY_EXPERIMENTAL = "com.thermoguard.obd.RETRY_EXPERIMENTAL"
+        /** Tras la llegada: seguir grabando con motor apagado y contacto puesto hasta que el usuario cierre. */
+        const val ACTION_KEEP_RECORDING = "com.thermoguard.obd.KEEP_RECORDING"
+        const val ACTION_DISMISS_ARRIVAL = "com.thermoguard.obd.DISMISS_ARRIVAL"
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_NAME = "name"
         const val EXTRA_SCENARIO = "scenario"
