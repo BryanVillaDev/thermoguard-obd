@@ -146,6 +146,7 @@ class MonitoringService : Service() {
     private lateinit var prefs: AppPreferences
     private lateinit var notifier: AlertNotifier
     private lateinit var overlay: FloatingTemperatureOverlay
+    private lateinit var voice: VoiceNote
     private var settings = AppSettings()
 
     private val engine = ThermalAnalysisEngine()
@@ -221,7 +222,8 @@ class MonitoringService : Service() {
         prefs = AppPreferences(this)
         Notifications.createChannels(this)
         notifier = AlertNotifier(this)
-        overlay = FloatingTemperatureOverlay(this, prefs, scope)
+        overlay = FloatingTemperatureOverlay(this, prefs, scope) { a -> onHubAction(a) }
+        voice = VoiceNote(this)
         prefs.settings.onEach { s ->
             settings = s
             engine.config = s.thermal
@@ -307,6 +309,35 @@ class MonitoringService : Service() {
             MonitorRepository.update { it.copy(route = route) }
             event("MARK", "${source.name}: ${m.text}")
             if (type == MarkType.AC && client != null) acMarkPending = m else recordSample(now, m)
+        }
+    }
+
+    /** Pagina 2 del hub: vibracion corta y aviso de 1 s con lo que se marco. Sin dialogos ni teclado. */
+    private fun onHubAction(a: com.thermoguard.obd.overlay.HubAction) {
+        val route = MonitorRepository.state.value.route
+        if (!MonitorRepository.state.value.running) { overlay.flash("Sin monitoreo"); return }
+        buzz()
+        when (a) {
+            com.thermoguard.obd.overlay.HubAction.AC -> RouteMarks.toggled(route, MarkType.AC).let { mark(MarkType.AC, it, null, MarkSource.HUB); overlay.flash("A/C $it") }
+            com.thermoguard.obd.overlay.HubAction.GEAR -> RouteMarks.nextHubGear(route).let { mark(MarkType.GEAR, it, null, MarkSource.HUB); overlay.flash("Caja $it") }
+            com.thermoguard.obd.overlay.HubAction.FAN_SPINNING -> { mark(MarkType.FAN_SPINNING, null, null, MarkSource.HUB); overlay.flash("Ventilador gira") }
+            com.thermoguard.obd.overlay.HubAction.FAN_STILL -> { mark(MarkType.FAN_STILL, null, null, MarkSource.HUB); overlay.flash("Ventilador quieto") }
+            com.thermoguard.obd.overlay.HubAction.TEMP_LIGHT -> { mark(MarkType.TEMP_LIGHT, null, null, MarkSource.HUB); overlay.flash("Testigo") }
+            com.thermoguard.obd.overlay.HubAction.VOICE_NOTE -> {
+                overlay.flash("Escuchando…")
+                voice.listen { text ->
+                    mark(MarkType.NOTE, null, text ?: "(dictado sin texto: sin permiso de micrófono o no se entendió)", MarkSource.HUB)
+                    overlay.flash(if (text != null) "Nota guardada" else "Nota sin texto")
+                }
+            }
+        }
+    }
+
+    private fun buzz() {
+        runCatching {
+            val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) getSystemService(android.os.VibratorManager::class.java).defaultVibrator
+            else @Suppress("DEPRECATION") getSystemService(android.os.Vibrator::class.java)
+            v.vibrate(android.os.VibrationEffect.createOneShot(40, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
         }
     }
 
@@ -1428,6 +1459,9 @@ class MonitoringService : Service() {
     }
 
     override fun onDestroy() {
+        voice.release()
+        sensors?.stop()
+        stopAlarm()
         notifier.stopAll()
         notifier.release()
         overlay.hide()
