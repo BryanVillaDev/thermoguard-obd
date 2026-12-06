@@ -321,12 +321,15 @@ private fun SessionDetail(repo: HistoryRepository, id: Long, onBack: () -> Unit)
                             busy = true
                             runCatching { repo.exportToCacheFile(context, id) }
                                 .onSuccess { uri ->
-                                    val send = Intent(Intent.ACTION_SEND)
-                                        .setType("text/csv")
-                                        .putExtra(Intent.EXTRA_STREAM, uri)
+                                    // Archivos de la prueba de ruta de la sesion (rafagas, acustica, prueba guiada) junto al CSV.
+                                    val extra = com.thermoguard.obd.service.MonitoringService.sessionDir(context, id).listFiles().orEmpty()
+                                        .sortedBy { it.name }.map { androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", it) }
+                                    val uris = arrayListOf(uri).apply { addAll(extra) }
+                                    val send = (if (extra.isEmpty()) Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_STREAM, uri)
+                                        else Intent(Intent.ACTION_SEND_MULTIPLE).setType("text/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris))
                                         .putExtra(Intent.EXTRA_SUBJECT, HistoryRepository.csvFileName(s))
                                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    send.clipData = ClipData.newRawUri("", uri)
+                                    send.clipData = ClipData.newRawUri("", uri).apply { extra.forEach { addItem(ClipData.Item(it)) } }
                                     context.startActivity(Intent.createChooser(send, "Compartir CSV"))
                                 }
                                 .onFailure { Toast.makeText(context, "No se pudo exportar: ${it.message}", Toast.LENGTH_LONG).show() }

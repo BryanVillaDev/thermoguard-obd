@@ -59,7 +59,7 @@ internal val ROUTE_TOUCH = 64.dp
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RouteTestScreen(onBack: () -> Unit, extras: @Composable (MonitorState) -> Unit = {}) {
+fun RouteTestScreen(onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val state by MonitorRepository.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -68,6 +68,7 @@ fun RouteTestScreen(onBack: () -> Unit, extras: @Composable (MonitorState) -> Un
     fun mark(t: MarkType, v: String? = null, note: String? = null) = MonitoringService.sendMark(context, t, v, note)
     var note by rememberSaveable { mutableStateOf("") }
 
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         RouteHeader(state, now)
         Column(
@@ -103,7 +104,7 @@ fun RouteTestScreen(onBack: () -> Unit, extras: @Composable (MonitorState) -> Un
                 BigButton("Guardar nota", Modifier.fillMaxWidth(), enabled = state.running && note.isNotBlank()) { mark(MarkType.NOTE, note = note); note = "" }
             }
 
-            extras(state)
+            RouteTools(state)
 
             Section("Últimas marcas") {
                 val undo = route.undoable(now)
@@ -121,6 +122,8 @@ fun RouteTestScreen(onBack: () -> Unit, extras: @Composable (MonitorState) -> Un
                 }
             }
         }
+    }
+    GuidedAbortOverlay(state)
     }
 }
 

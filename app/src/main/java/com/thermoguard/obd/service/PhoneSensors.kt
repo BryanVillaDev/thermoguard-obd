@@ -57,12 +57,23 @@ class PhoneSensors(private val ctx: Context, private val onCalibration: (String)
     fun start(savedCalibration: String?) {
         track = GpsTrack()
         savedCalibration?.let(PitchCalibration::decode)?.let(pitch::restore)
-        if (granted()) runCatching { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, location, Looper.getMainLooper()) }
+        ensureGps()
         sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sm.registerListener(accel, it, SensorManager.SENSOR_DELAY_GAME) }
         publish()
     }
 
+    private var gpsOn = false
+
+    /** Abre el GPS si hay permiso y aun no estaba abierto (el permiso puede llegar con la sesion en curso). */
+    @SuppressLint("MissingPermission")
+    fun ensureGps() {
+        if (gpsOn || !granted()) return
+        gpsOn = runCatching { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, location, Looper.getMainLooper()) }.isSuccess
+        publish()
+    }
+
     fun stop() {
+        gpsOn = false
         runCatching { lm.removeUpdates(location) }
         runCatching { sm.unregisterListener(accel) }
     }

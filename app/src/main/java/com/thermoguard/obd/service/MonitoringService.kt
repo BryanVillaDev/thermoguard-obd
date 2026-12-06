@@ -324,8 +324,17 @@ class MonitoringService : Service() {
 
     private fun goForeground() {
         val n = Notifications.ongoing(this, MonitorRepository.state.value)
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-        ServiceCompat.startForeground(this, Notifications.ONGOING_ID, n, type)
+        val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        // Ubicacion y microfono solo se pueden pedir con la app al frente (Android 14): se suman al volver a ella
+        // (syncOverlay) y se conservan despues. Si el sistema los rechaza, sigue con el tipo base.
+        var type = base
+        if (MonitorRepository.state.value.appVisible && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            if (AcousticCapture.granted(this)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        runCatching { ServiceCompat.startForeground(this, Notifications.ONGOING_ID, n, type) }
+            .onFailure { ServiceCompat.startForeground(this, Notifications.ONGOING_ID, n, base) }
     }
 
     private sealed interface Source {
@@ -1338,6 +1347,11 @@ class MonitoringService : Service() {
         val running = MonitorRepository.state.value.running
         // Con la app al frente el overlay sobra y tapa la propia interfaz.
         val appVisible = MonitorRepository.state.value.appVisible
+        // Con la app al frente: sumar ubicacion y microfono al servicio, y reabrir el GPS si el permiso llego despues.
+        if (running && appVisible) {
+            goForeground()
+            sensors?.ensureGps()
+        }
         if (settings.overlayEnabled && running && appVisible) {
             overlay.hide()
             MonitorRepository.update { it.copy(overlayVisible = false, overlayPermissionMissing = !Settings.canDrawOverlays(this)) }
