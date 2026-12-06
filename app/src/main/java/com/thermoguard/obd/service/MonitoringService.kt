@@ -487,7 +487,8 @@ class MonitoringService : Service() {
      */
     private suspend fun probeExperimental(c: Elm327Client, retry: Boolean = false) {
         if (!c.is11BitCan) return // cabecera fisica 7E0 solo en CAN de 11 bits
-        val calid = MonitorRepository.state.value.experimental.calibration ?: readCalibration(c)
+        // Al conectar se relee siempre: otra PCM (otro carro) en la misma sesion no hereda los DID recordados.
+        val calid = if (retry) MonitorRepository.state.value.experimental.calibration ?: readCalibration(c) else readCalibration(c)
         MonitorRepository.update { it.copy(experimental = it.experimental.copy(calibration = calid)) }
         val remembered = ExperimentalMemory.remembered(prefs.experimentalDids(), calid)
         for (m in listOf(Metric.FAN_DUTY, Metric.AC_STATE)) {
