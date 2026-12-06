@@ -88,6 +88,8 @@ data class MonitorState(
     val arrivalOffer: Boolean = false,
     /** El usuario pidio seguir grabando: con contacto puesto (la ECU contesta) la sesion no se cierra sola. */
     val extendedRecording: Boolean = false,
+    /** Marcas de la prueba de ruta: viven en el servicio, el hub y la pantalla solo las muestran y las piden. */
+    val route: com.thermoguard.obd.core.route.RouteState = com.thermoguard.obd.core.route.RouteState(),
 ) {
     val btConnected get() = phase == ConnectionPhase.INITIALIZING || phase == ConnectionPhase.ECU_ONLINE || phase == ConnectionPhase.ECU_NO_RESPONSE
     val ecuOnline get() = phase == ConnectionPhase.ECU_ONLINE

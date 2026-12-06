@@ -25,6 +25,7 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
         data class ThermalOp(val e: ThermalEventEntity, val tag: Boolean, val fan: Boolean) : Op
         data class ObservationsOp(val o: List<ThermalObservationEntity>) : Op
         data class ElectricalOp(val e: ElectricalEventEntity) : Op
+        data class UndoMarkOp(val sessionId: Long, val at: Long, val type: String) : Op
     }
 
     private val ops = Channel<Op>(capacity = 512)
@@ -46,6 +47,7 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
                         }
                         is Op.ObservationsOp -> dao.insertObservations(op.o)
                         is Op.ElectricalOp -> { flushSamples(); dao.insertElectricalEvent(op.e) }
+                        is Op.UndoMarkOp -> { flushSamples(); dao.deleteMarkSample(op.sessionId, op.at, op.type) }
                     }
                 } catch (_: Exception) {
                     // Un fallo de disco no debe tumbar la monitorizacion.
@@ -74,6 +76,8 @@ class SessionRecorder(private val dao: SessionDao, scope: CoroutineScope) {
     }
 
     fun electricalEvent(e: ElectricalEventEntity) { ops.trySend(Op.ElectricalOp(e)) }
+
+    fun undoMark(sessionId: Long, at: Long, type: String) { ops.trySend(Op.UndoMarkOp(sessionId, at, type)) }
 
     fun observations(o: List<ThermalObservationEntity>) { if (o.isNotEmpty()) ops.trySend(Op.ObservationsOp(o)) }
 

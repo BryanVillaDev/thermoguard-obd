@@ -8,6 +8,11 @@ import com.thermoguard.obd.data.repository.CsvExporter
 import com.thermoguard.obd.data.repository.toEntity
 import com.thermoguard.obd.data.repository.withElectrical
 import com.thermoguard.obd.data.repository.withExperimental
+import com.thermoguard.obd.data.repository.withRoute
+import com.thermoguard.obd.core.route.MarkSource
+import com.thermoguard.obd.core.route.MarkType
+import com.thermoguard.obd.core.route.RouteMarks
+import com.thermoguard.obd.core.route.RouteState
 import com.thermoguard.obd.core.fan.ExperimentalSnapshot
 import com.thermoguard.obd.core.obd.Elm327Parser
 import com.thermoguard.obd.core.obd.Metric
@@ -171,5 +176,45 @@ class CsvExporterTest {
         val old = columns(CsvExporter.toCsv(listOf(sample(92.0, 800.0, 25_000).withExperimental(snap, 25_000, null)), ZoneOffset.UTC), 1)
         listOf("fan_requested_duty_pct", "fan_duty_raw_hex", "gen_v_pcm", "gen_v_raw_hex", "gen_v_age_ms", "gen_fc_pct", "gen_fc_raw_hex",
             "ac_state", "ac_state_raw_hex", "ac_state_age_ms").forEach { assertEquals(it, "", old[it]) }
+    }
+
+    /** Una marca del hub y otra de la pantalla: mismo registro, cada una en su fila con su hora; el estado manual en todas. */
+    @Test fun hubAndScreenMarksReachTheCsv() {
+        var route = RouteState()
+        val (r1, hub) = RouteMarks.mark(route, 1, 3_000, MarkType.AC, "ON", null, MarkSource.HUB); route = r1
+        val (r2, screen) = RouteMarks.mark(route, 2, 5_000, MarkType.NOTE, null, "vapor, olor dulce", MarkSource.SCREEN); route = r2
+        val rows = listOf(
+            sample(90.0, 800.0, 2_000).withRoute(RouteState()),
+            sample(90.0, 800.0, 3_000).withRoute(r1, hub),
+            sample(90.0, 800.0, 4_000).withRoute(r1),
+            sample(90.0, 800.0, 5_000).withRoute(route, screen),
+        )
+        val csv = CsvExporter.toCsv(rows, ZoneOffset.UTC)
+        val header = csv.lines()[0].split(',')
+        fun split(line: String): List<String> {
+            val out = mutableListOf<String>(); val cur = StringBuilder(); var quoted = false; var k = 0
+            while (k < line.length) {
+                val ch = line[k]
+                when {
+                    quoted && ch == '"' && line.getOrNull(k + 1) == '"' -> { cur.append('"'); k++ }
+                    ch == '"' -> quoted = !quoted
+                    ch == ',' && !quoted -> { out += cur.toString(); cur.clear() }
+                    else -> cur.append(ch)
+                }
+                k++
+            }
+            return out + cur.toString()
+        }
+        fun cell(row: Int, col: String) = split(csv.lines()[row])[header.indexOf(col)]
+        assertEquals("", cell(1, "mark_type"))
+        assertEquals("", cell(1, "ac_manual"))
+        assertEquals("AC", cell(2, "mark_type"))
+        assertEquals("ON", cell(2, "mark_value"))
+        assertEquals("ON", cell(3, "ac_manual"))
+        assertEquals("", cell(3, "mark_type"))
+        assertEquals("NOTE", cell(4, "mark_type"))
+        assertEquals("vapor, olor dulce", cell(4, "mark_note"))
+        assertEquals("ON", cell(4, "ac_manual"))
+        assertEquals(70, header.size)
     }
 }

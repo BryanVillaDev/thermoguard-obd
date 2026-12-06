@@ -52,6 +52,10 @@ import com.thermoguard.obd.core.telemetry.PollingScheduler
 import com.thermoguard.obd.core.telemetry.TripDistance
 import com.thermoguard.obd.core.telemetry.VehicleOffDetector
 import com.thermoguard.obd.core.telemetry.ArrivalDetector
+import com.thermoguard.obd.core.route.Mark
+import com.thermoguard.obd.core.route.MarkSource
+import com.thermoguard.obd.core.route.MarkType
+import com.thermoguard.obd.core.route.RouteMarks
 import com.thermoguard.obd.core.telemetry.Sample
 import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
 import com.thermoguard.obd.core.thermal.DrivingContext
@@ -80,6 +84,7 @@ import com.thermoguard.obd.data.repository.SessionRecorder
 import com.thermoguard.obd.data.repository.toEntity
 import com.thermoguard.obd.data.repository.withElectrical
 import com.thermoguard.obd.data.repository.withExperimental
+import com.thermoguard.obd.data.repository.withRoute
 import com.thermoguard.obd.overlay.FloatingTemperatureOverlay
 import com.thermoguard.obd.simulation.MockObdTransport
 import com.thermoguard.obd.simulation.SimScenario
@@ -155,6 +160,9 @@ class MonitoringService : Service() {
     private var lastReason = AlertReason.NONE
     private var lastNotificationKey = ""
     private var lastSampleAt = 0L
+    private var nextMarkId = 1L
+    /** Cambio de A/C marcado: el sondeo lee ya el 22099B completo y entonces graba la fila de la marca. */
+    private var acMarkPending: Mark? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -210,9 +218,42 @@ class MonitoringService : Service() {
                 MonitorRepository.update { it.copy(arrivalOffer = false, extendedRecording = true) }
             }
             ACTION_DISMISS_ARRIVAL -> scope.launch { MonitorRepository.update { it.copy(arrivalOffer = false) } }
+            ACTION_MARK -> {
+                val type = intent.getStringExtra(EXTRA_MARK_TYPE)?.let { t -> MarkType.entries.find { it.csv == t } }
+                if (type != null) mark(type, intent.getStringExtra(EXTRA_MARK_VALUE), intent.getStringExtra(EXTRA_MARK_NOTE), MarkSource.SCREEN)
+            }
+            ACTION_UNDO_MARK -> undoMark()
             else -> if (!MonitorRepository.state.value.running) { stopSelf(); return START_NOT_STICKY }
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Unica entrada de las marcas (hub y pantalla). Corre en el scope del servicio: el estado vive aqui, no en la
+     * pantalla. Una marca de A/C pide leer ya el 22099B completo; su fila se graba con esa trama.
+     */
+    fun mark(type: MarkType, value: String?, note: String?, source: MarkSource) {
+        scope.launch {
+            if (!MonitorRepository.state.value.running) return@launch
+            val now = System.currentTimeMillis()
+            val (route, m) = runCatching { RouteMarks.mark(MonitorRepository.state.value.route, nextMarkId++, now, type, value, note, source) }
+                .getOrElse { return@launch }
+            MonitorRepository.update { it.copy(route = route) }
+            event("MARK", "${source.name}: ${m.text}")
+            if (type == MarkType.AC && client != null) acMarkPending = m else recordSample(now, m)
+        }
+    }
+
+    private fun undoMark() {
+        scope.launch {
+            val s = MonitorRepository.state.value
+            val (route, m) = RouteMarks.undo(s.route, System.currentTimeMillis())
+            if (m == null) return@launch
+            MonitorRepository.update { it.copy(route = route) }
+            if (acMarkPending?.id == m.id) acMarkPending = null
+            s.sessionId?.let { recorder?.undoMark(it, m.at, m.type.csv) }
+            event("MARK_UNDO", "Deshecha: ${m.text}")
+        }
     }
 
     private fun goForeground() {
@@ -234,6 +275,8 @@ class MonitoringService : Service() {
             engine.reset()
             trip = TripDistance()
             arrival = ArrivalDetector()
+            acMarkPending = null
+            nextMarkId = 1
             electrical = ElectricalMonitoringEngine()
             fanSession = FanSession()
             correlation = CorrelationDetector()
@@ -392,6 +435,14 @@ class MonitoringService : Service() {
         while (coroutineContext.isActive) {
             if (dtcRequested) { dtcRequested = false; readDtc(c) }
             if (experimentalRetryRequested) { experimentalRetryRequested = false; probeExperimental(c, retry = true) }
+            acMarkPending?.let { mk ->
+                acMarkPending = null
+                // Payload completo de 22099B en el momento del cambio, para decodificar el estado del A/C con las marcas.
+                if (c.is11BitCan) onExperimental(Metric.AC_STATE, c.readDid(LabEcu.PCM.requestHeader, Metric.AC_STATE.command, 1500),
+                    System.currentTimeMillis(), polled = false)
+                recordSample(mk.at, mk)
+                onAcMarked(mk)
+            }
             val now = System.currentTimeMillis()
             val m = scheduler.next(now, c.avgLatencyMs)
             if (m == null) { delay(scheduler.msUntilNext(now, c.avgLatencyMs).coerceAtLeast(20)); continue }
@@ -843,7 +894,11 @@ class MonitoringService : Service() {
         }
     }
 
-    private fun recordSample(now: Long) {
+    /** Tras grabar la fila del cambio de A/C: dispara la rafaga (punto 3). */
+    private fun onAcMarked(m: Mark) {}
+
+    /** Fila periodica, o la propia de una marca ([mark], con su hora). El estado manual vigente va en todas. */
+    private fun recordSample(now: Long, mark: Mark? = null) {
         val s = MonitorRepository.state.value
         val id = s.sessionId ?: return
         val t = s.telemetry
@@ -887,6 +942,7 @@ class MonitoringService : Service() {
                 oilC = t.fresh(Metric.OIL_TEMP, now, SLOW_PID_MAX_AGE_MS),
                 distanceObdKm = trip.km,
             ).withElectrical(electrical.row(now)).withExperimental(s.experimental, now, correlation.activeId(now))
+                .withRoute(s.route, mark)
         )
     }
 
@@ -1007,6 +1063,11 @@ class MonitoringService : Service() {
         /** Tras la llegada: seguir grabando con motor apagado y contacto puesto hasta que el usuario cierre. */
         const val ACTION_KEEP_RECORDING = "com.thermoguard.obd.KEEP_RECORDING"
         const val ACTION_DISMISS_ARRIVAL = "com.thermoguard.obd.DISMISS_ARRIVAL"
+        const val ACTION_MARK = "com.thermoguard.obd.MARK"
+        const val ACTION_UNDO_MARK = "com.thermoguard.obd.UNDO_MARK"
+        const val EXTRA_MARK_TYPE = "mark_type"
+        const val EXTRA_MARK_VALUE = "mark_value"
+        const val EXTRA_MARK_NOTE = "mark_note"
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_NAME = "name"
         const val EXTRA_SCENARIO = "scenario"
@@ -1026,6 +1087,13 @@ class MonitoringService : Service() {
         fun startSimulation(context: Context, scenario: SimScenario) =
             ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java)
                 .setAction(ACTION_START_SIM).putExtra(EXTRA_SCENARIO, scenario.name))
+
+        /** Marca desde la pantalla completa; el hub llama directo a [mark] (vive en el servicio). */
+        fun sendMark(context: Context, type: MarkType, value: String? = null, note: String? = null) {
+            if (!MonitorRepository.state.value.running) return
+            ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java).setAction(ACTION_MARK)
+                .putExtra(EXTRA_MARK_TYPE, type.csv).putExtra(EXTRA_MARK_VALUE, value).putExtra(EXTRA_MARK_NOTE, note))
+        }
 
         /** Acciones sobre un servicio ya en marcha. No arrancan monitorizacion por si solas. */
         fun send(context: Context, action: String) {

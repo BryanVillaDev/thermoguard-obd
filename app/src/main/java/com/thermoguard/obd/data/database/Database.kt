@@ -235,6 +235,10 @@ interface SessionDao {
     @Query("DELETE FROM sessions WHERE id = :id") suspend fun delete(id: Long)
 
     @Insert suspend fun insertSamples(s: List<SampleEntity>)
+
+    /** Deshacer una marca: borra solo su fila propia (las filas periodicas no llevan markType). */
+    @Query("DELETE FROM samples WHERE sessionId = :sessionId AND timestamp = :timestamp AND markType = :markType")
+    suspend fun deleteMarkSample(sessionId: Long, timestamp: Long, markType: String)
     @Query("SELECT * FROM samples WHERE sessionId = :id ORDER BY timestamp") suspend fun samples(id: Long): List<SampleEntity>
 
     @Insert suspend fun insertEvent(e: EventEntity)

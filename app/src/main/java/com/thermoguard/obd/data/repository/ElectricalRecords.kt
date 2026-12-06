@@ -42,3 +42,13 @@ fun SampleEntity.withExperimental(e: com.thermoguard.obd.core.fan.ExperimentalSn
         correlationEventId = correlationId,
     )
 }
+
+/** v10: estado manual vigente en todas las filas y, en la fila propia de una marca, su tipo, valor y nota. */
+fun SampleEntity.withRoute(route: com.thermoguard.obd.core.route.RouteState, mark: com.thermoguard.obd.core.route.Mark? = null) = copy(
+    markType = mark?.type?.csv,
+    markValue = mark?.value,
+    markNote = mark?.note,
+    acManual = route.ac,
+    gearManual = route.gear,
+    lightsManual = route.lights,
+)
