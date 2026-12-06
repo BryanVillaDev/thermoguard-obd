@@ -110,7 +110,7 @@ fun FanDemandCard(state: MonitorState) {
             FanGlyph(view.spin, color, dashed = view.look == FanLook.UNKNOWN || view.look == FanLook.NO_READING, size = 72.dp)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("DEMANDA PCM · ELECTROVENTILADOR", style = LabelCaps, color = TgTextSecondary, maxLines = 1)
+                Text("DEMANDA PCM · VENTILADOR", style = LabelCaps, color = TgTextSecondary, maxLines = 1)
                 Text(main, style = if (main == view.valueText) NumberLarge else MaterialTheme.typography.titleMedium, color = color)
                 if (view.outOfRange) Text("fuera de rango, requiere validación", color = TgOrange, style = MaterialTheme.typography.bodySmall)
                 if (view.look == FanLook.STALE) {
