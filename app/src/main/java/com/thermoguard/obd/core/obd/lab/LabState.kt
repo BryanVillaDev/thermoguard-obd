@@ -8,10 +8,14 @@ enum class LabMode(val label: String) {
     IDENTIFYING("Identificando la ECU"),
     DISCOVERING("Validando candidatos"),
     LIVE("Monitoreo en vivo"),
+    GUIDED("Prueba guiada A/C y ventilador"),
 }
 
-/** Pasos de identificacion. Los de [withHeaders] van por la consulta experimental (ATH1 y restauracion). */
-enum class IdStep(val label: String, val command: String, val withHeaders: Boolean) {
+/**
+ * Pasos de identificacion. Los de [withHeaders] van por la consulta experimental (ATH1 y restauracion);
+ * [requestHeader] fija una cabecera fisica (solo CAN de 11 bits).
+ */
+enum class IdStep(val label: String, val command: String, val withHeaders: Boolean, val requestHeader: String? = null) {
     ATI("Adaptador (ATI)", "ATI", false),
     ATDP("Protocolo (ATDP)", "ATDP", false),
     ATDPN("Protocolo, número (ATDPN)", "ATDPN", false),
@@ -19,6 +23,11 @@ enum class IdStep(val label: String, val command: String, val withHeaders: Boole
     CALID("Calibración (0904)", "0904", true),
     CVN("CVN (0906)", "0906", true),
     ECU_NAME("Nombre de la ECU (090A)", "090A", true),
+    /**
+     * Comprobacion de direccionamiento: 221E1C (ya en la lista cerrada) con cabecera 7E0. Si contesta 7E9 (el TCM),
+     * el adaptador no respeta ATSH y todo sale en funcional 7DF: un NO DATA puede ser un rechazo silencioso.
+     */
+    PHYSICAL_HEADER("Cabecera física (221E1C con 7E0)", "221E1C", true, "7E0"),
 }
 
 sealed interface LabTask {
@@ -34,6 +43,8 @@ data class BaseSample(
     val loadPct: Double? = null,
     val ecuV: Double? = null,
     val atrvV: Double? = null,
+    /** Hora de adquisicion de cada lectura (coolant_temp_c, rpm...), para la evidencia. */
+    val at: Map<String, Long> = emptyMap(),
 )
 
 /** Contexto del cliente ELM al identificar: protocolo, PIDs soportados y cabecera donde ya respondio el ATF. */
@@ -55,6 +66,8 @@ data class Identification(
     val is29BitCan: Boolean = false,
     val supportedPids: Set<Int>? = null,
     val atfHeader: String? = null,
+    /** false = 221E1C con 7E0 lo contesto 7E9; true = no contesto el TCM; null = sin comprobar o no concluyente. */
+    val physicalAddressingHonored: Boolean? = null,
 ) {
     val addressingDone get() = entries.any { it.step == IdStep.ADDRESSING }
 
@@ -87,8 +100,8 @@ data class CandidateState(val result: LabResult, val at: Long, val raw: String, 
 enum class MarkerType(val label: String) {
     FAN_ON("Electroventilador encendido (observado)"),
     FAN_OFF("Electroventilador apagado (observado)"),
-    AC_ON("A/C encendido"),
-    AC_OFF("A/C apagado"),
+    AC_ON("A/C encendido (observado)"),
+    AC_OFF("A/C apagado (observado)"),
     MULTIMETER("Medición de multímetro"),
     MECHANIC_NOTE("Observación del mecánico"),
 }
@@ -127,8 +140,13 @@ data class LabState(
     val markers: List<LabMarker> = emptyList(),
     val validations: Map<String, ManualValidation> = emptyMap(),
     val points: List<LabPoint> = emptyList(),
+    /** Pruebas guiadas de la sesion del laboratorio; la ultima esta en curso si [mode] es GUIDED. */
+    val guidedTests: List<GuidedTest> = emptyList(),
+    /** Eventos que ocurrieron juntos (detector de correlacion del servicio), para el JSON. */
+    val correlations: List<com.thermoguard.obd.core.correlation.CorrelationGroup> = emptyList(),
 ) {
     val active get() = mode != LabMode.IDLE
+    val guided: GuidedTest? get() = guidedTests.lastOrNull()?.takeIf { mode == LabMode.GUIDED }
     val positives get() = candidates.count { it.value.result.status.responded }
 
     /** VEHICLE_VALIDATED solo existe si el usuario lo marco; lo demas es la ultima respuesta. */
@@ -149,34 +167,74 @@ data class LabState(
             identification = if (ids.isEmpty()) identification else null)
     }
 
-    /** Solo candidatos que ya respondieron positivamente. */
+    /** Solo candidatos que ya respondieron positivamente (y que no sean solo de descubrimiento, como 221104). */
     fun startLive(keys: Set<String>, block: String?): LabState {
         if (block != null) return copy(message = block)
-        val ok = keys.filter { candidates[it]?.result?.status?.responded == true }.toSet()
+        val ok = keys.filter { candidates[it]?.result?.status?.responded == true && MazdaLabCatalog.byKey[it]?.pollable == true }.toSet()
         if (ok.isEmpty()) return copy(message = "Elija candidatos que hayan respondido positivamente")
         return copy(mode = LabMode.LIVE, message = null, live = ok, liveCursor = 0, pending = emptyList())
     }
 
-    fun stop(reason: String? = null): LabState = copy(mode = LabMode.IDLE, pending = emptyList(), message = reason)
+    fun stop(reason: String? = null, now: Long = System.currentTimeMillis()): LabState = copy(
+        mode = LabMode.IDLE, pending = emptyList(), message = reason,
+        guidedTests = if (mode == LabMode.GUIDED) guidedTests.dropLast(1) + guidedTests.last().finish(reason ?: "Terminada", now) else guidedTests,
+    )
 
     /** Suspension inmediata (movimiento, comunicacion, temperatura). Sin efecto si no esta corriendo. */
-    fun suspend(reason: String): LabState = if (!active) this else stop("Suspendido: $reason")
+    fun suspend(reason: String, now: Long = System.currentTimeMillis()): LabState = if (!active) this else stop("Suspendido: $reason", now)
 
     /** Antes de cada tarea: [block] de LabSafety.blockReason; si hay motivo, se suspende. */
-    fun gate(block: String?): LabState = if (block == null) this else suspend(block)
+    fun gate(block: String?, now: Long = System.currentTimeMillis()): LabState = if (block == null) this else suspend(block, now)
+
+    /**
+     * Prueba guiada "Validacion A/C y ventilador". [block]: LabSafety.blockReason (detenido, ECU, temperatura).
+     * Ademas exige motor en marcha y las dos casillas que la app no puede leer. Solo consulta candidatos que ya
+     * respondieron (en el laboratorio o, [dashboardPositives], en el sondeo del tablero de esta conexion).
+     */
+    fun startGuided(block: String?, parkConfirmed: Boolean, brakeConfirmed: Boolean, base: BaseSample, now: Long,
+                    dashboardPositives: Set<String> = emptySet()): LabState {
+        GuidedTests.blockReason(block, base.rpm, parkConfirmed, brakeConfirmed)?.let { return copy(message = it) }
+        val keys = GuidedTests.SIGNAL_KEYS.filter { k ->
+            MazdaLabCatalog.byKey.getValue(k).pollable && (candidates[k]?.result?.status?.responded == true || k in dashboardPositives)
+        }
+        if (keys.isEmpty()) return copy(message = "Ningún candidato de la prueba respondió todavía: valide candidatos primero")
+        val test = GuidedTest(now, GuidedPreconditions(parkConfirmed, brakeConfirmed, base.speedKmh, base.rpm), keys)
+        return copy(mode = LabMode.GUIDED, message = null, pending = emptyList(), total = 0, done = 0, guidedTests = guidedTests + test, lastTaskAt = 0)
+    }
+
+    /** El usuario marca la fase (el climatizador lo maneja el, con sus manos). Cierra la anterior. */
+    fun guidedPhase(phase: AcPhase, now: Long): LabState =
+        guided?.let { copy(guidedTests = guidedTests.dropLast(1) + it.startPhase(phase, now)) } ?: this
+
+    fun guidedClosePhase(now: Long): LabState =
+        guided?.let { copy(guidedTests = guidedTests.dropLast(1) + it.closePhase(now)) } ?: this
 
     fun take(now: Long): Pair<LabState, LabTask?> {
         if (!active) return this to null
-        val gap = if (mode == LabMode.LIVE && pending.isEmpty()) LIVE_GAP_MS else STEP_GAP_MS
+        val gap = when {
+            mode == LabMode.GUIDED -> GuidedTests.QUERY_GAP_MS
+            mode == LabMode.LIVE && pending.isEmpty() -> LIVE_GAP_MS
+            else -> STEP_GAP_MS
+        }
         if (now - lastTaskAt < gap) return this to null
+        if (mode == LabMode.GUIDED) {
+            val g = guided ?: return stop("Sin prueba guiada", now) to null
+            val key = g.keys[g.cursor % g.keys.size]
+            return copy(lastTaskAt = now, guidedTests = guidedTests.dropLast(1) + g.copy(cursor = g.cursor + 1)) to LabTask.Query(key)
+        }
         var s = this
         while (s.pending.isNotEmpty()) {
             val head = s.pending.first()
-            val skip = (head as? LabTask.Query)?.let { s.skipReason(MazdaLabCatalog.byKey.getValue(it.key)) }
+            val skip = when (head) {
+                is LabTask.Query -> s.skipReason(MazdaLabCatalog.byKey.getValue(head.key))
+                is LabTask.Identify -> s.identifySkipReason(head.step)
+            }
             if (skip == null) return s.copy(pending = s.pending.drop(1), lastTaskAt = now) to head
-            head as LabTask.Query
-            s = s.copy(pending = s.pending.drop(1), done = s.done + 1,
-                candidates = s.candidates + (head.key to CandidateState(LabResult(ValidationStatus.NOT_TESTED, "No consultado: $skip"), now, "")))
+            s = when (head) {
+                is LabTask.Query -> s.copy(pending = s.pending.drop(1), done = s.done + 1,
+                    candidates = s.candidates + (head.key to CandidateState(LabResult(ValidationStatus.NOT_TESTED, "No consultado: $skip"), now, "")))
+                is LabTask.Identify -> s.onIdentifySkipped(head.step, skip, now)
+            }
         }
         if (s.mode == LabMode.LIVE && s.live.isNotEmpty()) {
             val keys = s.live.sorted()
@@ -185,6 +243,21 @@ data class LabState(
         val summary = if (s.mode == LabMode.DISCOVERING) "Validación terminada: ${s.positives} con respuesta positiva. Ninguno está validado."
         else "Identificación terminada"
         return s.stop(summary) to null
+    }
+
+    /** La comprobacion de cabecera fisica solo tiene sentido en CAN de 11 bits y con el TCM ya visto responder. */
+    fun identifySkipReason(step: IdStep): String? {
+        if (step != IdStep.PHYSICAL_HEADER) return null
+        val id = identification ?: return "sin identificación de la ECU"
+        if (!id.is11BitCan) return "solo en CAN de 11 bits"
+        if (!id.verified(LabEcu.TCM)) return "el TCM (7E9) no respondió: no hay con qué comparar"
+        return null
+    }
+
+    private fun onIdentifySkipped(step: IdStep, reason: String, now: Long): LabState {
+        val id = identification ?: Identification()
+        val entry = IdEntry(step, now, "", "No aplica: $reason", false)
+        return copy(pending = pending.drop(1), done = done + 1, identification = id.copy(entries = id.entries.filter { it.step != step } + entry))
     }
 
     fun skipReason(c: LabCandidate): String? {
@@ -201,7 +274,9 @@ data class LabState(
         val prev = identification ?: Identification()
         val lines = (x.response as? ElmResponse.Ok)?.lines
         var id = prev.copy(is11BitCan = ctx.is11BitCan, is29BitCan = ctx.is29BitCan, supportedPids = ctx.supportedPids, atfHeader = ctx.atfHeader)
-        val decoded: String = if (lines == null) (x.response as ElmResponse.Error).error.name else when (step) {
+        val decoded: String = if (step == IdStep.PHYSICAL_HEADER) {
+            IdDecoder.physicalHeader(x.response, ctx).also { (honored, _) -> id = id.copy(physicalAddressingHonored = honored) }.second
+        } else if (lines == null) (x.response as ElmResponse.Error).error.name else when (step) {
             IdStep.ATI -> lines.joinToString(" ").also { id = id.copy(adapter = it) }
             IdStep.ATDP -> lines.joinToString(" ").also { id = id.copy(protocol = it) }
             IdStep.ATDPN -> lines.joinToString(" ").also { id = id.copy(protocolNumber = it.removePrefix("A")) }
@@ -214,10 +289,11 @@ data class LabState(
             IdStep.CALID -> IdDecoder.mode09(lines, 0x04, ctx.is29BitCan) { IdDecoder.ascii(it, 16) }.also { id = id.copy(calibration = it) }.render()
             IdStep.CVN -> IdDecoder.mode09(lines, 0x06, ctx.is29BitCan) { IdDecoder.cvn(it) }.also { id = id.copy(cvn = it) }.render()
             IdStep.ECU_NAME -> IdDecoder.mode09(lines, 0x0A, ctx.is29BitCan) { IdDecoder.ascii(it, 20) }.also { id = id.copy(ecuName = it) }.render()
+            IdStep.PHYSICAL_HEADER -> error("se decodifica arriba")
         }
         val entry = IdEntry(step, x.at, x.raw, decoded, lines != null)
         id = id.copy(entries = id.entries.filter { it.step != step } + entry)
-        val row = EvidenceRow(x.at, "ID_${step.name}", x.command, if (step.withHeaders) "7DF" else null, null, x.raw, null, null, decoded, emptyMap(), base)
+        val row = EvidenceRow(x.at, "ID_${step.name}", x.command, if (step.withHeaders) step.requestHeader ?: "7DF" else null, null, x.raw, null, null, decoded, emptyMap(), base)
         return copy(identification = id, done = done + 1, evidence = (evidence + row).takeLast(MAX_EVIDENCE))
     }
 
@@ -233,12 +309,18 @@ data class LabState(
         val receptions = (prev?.receptions.orEmpty() + if (r.status.responded) listOf(x.at) else emptyList()).takeLast(10)
         val decoded = if (r.status != ValidationStatus.CANDIDATE_DECODED) emptyMap()
         else r.values.mapNotNull { (id, v) -> v?.let { "$key.$id" to it } }.toMap()
-        val point = if (mode == LabMode.LIVE) listOf(LabPoint(x.at, base, decoded)) else emptyList()
+        val point = if (mode == LabMode.LIVE || mode == LabMode.GUIDED) listOf(LabPoint(x.at, base, decoded)) else emptyList()
+        val g = guided
+        val tests = if (g == null) guidedTests else guidedTests.dropLast(1) + g.copy(samples = (g.samples + attempts.map { (ex, res) ->
+            GuidedSample(ex.at, g.current?.phase, key, c.command, ex.raw, res.payload?.hex(), res.status,
+                if (res.status == ValidationStatus.CANDIDATE_DECODED) res.values else emptyMap(), base)
+        }).takeLast(GuidedTests.MAX_SAMPLES))
         return copy(
             candidates = candidates + (key to CandidateState(r, x.at, x.raw, receptions)),
             evidence = (evidence + rows).takeLast(MAX_EVIDENCE),
             points = (points + point).takeLast(MAX_POINTS),
-            done = if (mode == LabMode.LIVE) done else done + 1,
+            done = if (mode == LabMode.LIVE || mode == LabMode.GUIDED) done else done + 1,
+            guidedTests = tests,
         )
     }
 
@@ -274,6 +356,27 @@ data class LabState(
 private fun Map<String, String>.render() = if (isEmpty()) "Sin respuesta decodificable" else entries.joinToString(" · ") { "${it.key}: ${it.value}" }
 
 object IdDecoder {
+
+    /**
+     * 221E1C enviado con cabecera 7E0: si contesta 7E9 (TCM) el adaptador no respeta ATSH. Sin respuesta del TCM
+     * solo se concluye que la respeta si el TCM ya contesto 1E1C en otra consulta (ATF en 7E1).
+     */
+    fun physicalHeader(response: ElmResponse, ctx: IdContext): Pair<Boolean?, String> {
+        val lines = (response as? ElmResponse.Ok)?.lines
+        if (lines == null) {
+            val err = (response as ElmResponse.Error).error
+            if (err != com.thermoguard.obd.core.obd.ElmError.NO_DATA) return null to "${err.name}: no concluyente"
+            return if (ctx.atfHeader == LabEcu.TCM.requestHeader) true to "NO DATA y el TCM sí contesta 1E1C con 7E1: la cabecera física se respeta"
+            else null to "NO DATA: no concluyente (no se sabe si el TCM contesta 1E1C)"
+        }
+        val messages = IsoTp.frames(lines, ctx.is29BitCan)?.let { IsoTp.reassemble(it).messages }.orEmpty()
+        val from = messages.map { it.header }.distinct()
+        return when {
+            LabEcu.TCM.responseHeader in from -> false to "Contestó ${from.joinToString()} a una consulta con cabecera 7E0: el adaptador no respeta la cabecera física"
+            from.isNotEmpty() -> true to "Contestó solo ${from.joinToString()}: la cabecera física se respeta"
+            else -> null to "Respuesta sin tramas reconocibles: no concluyente"
+        }
+    }
 
     /** IDs CAN que contestaron 41 00. */
     fun responders(lines: List<String>, is29Bit: Boolean): List<String> {

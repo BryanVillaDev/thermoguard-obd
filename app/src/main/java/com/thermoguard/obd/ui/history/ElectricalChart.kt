@@ -46,6 +46,7 @@ enum class ElectricalLayer(val label: String, val color: Color) {
     DISCREPANCY("Discrepancias", Tg.Yellow),
     COMM("Comunicación", Tg.Grey),
     THERMAL("Recuperaciones térmicas", Tg.Teal),
+    TOGETHER("Ocurrieron juntos", Tg.Silver),
 }
 
 /**
@@ -54,7 +55,13 @@ enum class ElectricalLayer(val label: String, val color: Color) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ElectricalChart(samples: List<SampleEntity>, events: List<ElectricalEventEntity>, thermal: List<ThermalEventEntity> = emptyList()) {
+fun ElectricalChart(
+    samples: List<SampleEntity>,
+    events: List<ElectricalEventEntity>,
+    thermal: List<ThermalEventEntity> = emptyList(),
+    /** Eventos CORRELATION de la sesion: senales que coincidieron en 30 s, sin atribuir una relacion. */
+    together: List<com.thermoguard.obd.data.database.EventEntity> = emptyList(),
+) {
     val ecu = remember(samples) { readings(samples) { it.voltageEcuAt to it.voltageEcuV } }
     val atrv = remember(samples) { readings(samples) { it.voltageAtrvAt to it.voltageAtrvV } }
     if (ecu.isEmpty() && atrv.isEmpty() && events.isEmpty()) {
@@ -120,6 +127,15 @@ fun ElectricalChart(samples: List<SampleEntity>, events: List<ElectricalEventEnt
                 }
             }
 
+            // Coincidencias: rombo arriba y linea punteada fina en el inicio de la ventana de 30 s.
+            if (ElectricalLayer.TOGETHER.name in layers) for (e in together) {
+                if (e.timestamp !in t0..t1) continue
+                val xx = x(e.timestamp)
+                drawLine(Tg.Silver.copy(alpha = 0.5f), Offset(xx, 0f), Offset(xx, h), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 5f)))
+                val r = 4.dp.toPx()
+                drawPath(Path().apply { moveTo(xx, 0f); lineTo(xx + r, r); lineTo(xx, 2 * r); lineTo(xx - r, r); close() }, Tg.Silver)
+            }
+
             drawLine(Tg.TextSecondary.copy(alpha = 0.4f), Offset(left, h), Offset(size.width, h), 1f)
             drawText(measurer, "%.0f V".format(lo), Offset(0f, h - 12.sp.toPx()), labelStyle)
         }
@@ -135,7 +151,8 @@ fun ElectricalChart(samples: List<SampleEntity>, events: List<ElectricalEventEnt
         }
         Text("Líneas punteadas: ${"%.1f".format(cfg.lowRunningV)} V bajo con motor encendido, más de ${"%.1f".format(cfg.warnAboveV)} V aviso, " +
             "${"%.1f".format(cfg.escalateFromV)} V escalada. Umbrales preventivos, no de Mazda. Franjas: recuperaciones térmicas " +
-            "(naranja: anomalía en ralentí), en el mismo eje de tiempo que la gráfica de refrigerante.",
+            "(naranja: anomalía en ralentí), en el mismo eje de tiempo que la gráfica de refrigerante. Rombos: señales que ocurrieron " +
+            "juntas en 30 s (no se atribuye una relación).",
             color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
     }
 }

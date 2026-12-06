@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.thermoguard.obd.core.obd.lab.CandidateState
 import com.thermoguard.obd.core.obd.lab.LabCandidate
 import com.thermoguard.obd.core.obd.lab.LabClassifier
+import com.thermoguard.obd.core.obd.lab.LabExport
 import com.thermoguard.obd.core.obd.lab.LabEcu
 import com.thermoguard.obd.core.obd.lab.LabMarker
 import com.thermoguard.obd.core.obd.lab.LabPoint
@@ -159,6 +160,9 @@ fun MazdaPidLabScreen(onBack: () -> Unit) {
             Note("Solo con el vehículo estacionado (velocidad 0). Se suspende al moverse, al perder la comunicación o con la temperatura " +
                 "en advertencia. Valide con lo que ocurre solo (ventilador o A/C que se encienden, multímetro, FORScan); nunca fuerce temperaturas altas.")
             if (block != null) Text("No disponible ahora: $block", color = Tg.Orange, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+            if (lab.identification?.physicalAddressingHonored == false) {
+                Text(LabExport.PHYSICAL_HEADER_NOTE, color = Tg.Yellow, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+            }
             OutlinedButton(
                 onClick = { MazdaLabRepository.update { it.requestIdentify(MazdaLabRepository.blockReason(MonitorRepository.state.value, System.currentTimeMillis())) } },
                 enabled = block == null && !lab.active, modifier = Modifier.padding(top = 8.dp).height(48.dp),
@@ -223,8 +227,31 @@ fun MazdaPidLabScreen(onBack: () -> Unit) {
                     Text("${ecu.label} ${ecu.requestHeader} → ${ecu.responseHeader}: " + if (id.verified(ecu)) "direccionamiento verificado" else "no verificado (no se le pregunta)",
                         color = if (id.verified(ecu)) Tg.Teal else Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
                 }
+                Text("Cabecera física respetada: " + when (id.physicalAddressingHonored) { true -> "sí"; false -> "no (ver nota)"; null -> "sin comprobar" },
+                    color = if (id.physicalAddressingHonored == false) Tg.Yellow else Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
                 Note("El VIN no se lee.")
             }
+        }
+
+        LabCard("Tablero: ventilador y A/C (experimental)") {
+            val e = monitor.experimental
+            fun label(st: com.thermoguard.obd.core.obd.ExperimentalGate.Status) = when (st) {
+                com.thermoguard.obd.core.obd.ExperimentalGate.Status.ACTIVE -> "en el sondeo del tablero"
+                com.thermoguard.obd.core.obd.ExperimentalGate.Status.NO_READING -> "sin lectura de la PCM (fuera del sondeo en esta conexión)"
+                com.thermoguard.obd.core.obd.ExperimentalGate.Status.NOT_PROBED -> "sin probar en esta conexión"
+            }
+            Text("FAN_DUTY (2203B9): ${label(e.fanStatus)}", color = Tg.Text, style = MaterialTheme.typography.bodyMedium)
+            Text("AC_STATE (22099B): ${label(e.acStatus)}", color = Tg.Text, style = MaterialTheme.typography.bodyMedium)
+            e.calibration?.let { Text("Calibración PCM: $it (los DID que respondan se recuerdan solo para esta calibración)", color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall) }
+            Note("Entran al sondeo del tablero solo tras una respuesta positiva; con tres fallos seguidos salen hasta reconectar o reintentar. Nunca deciden alertas.")
+            OutlinedButton(
+                onClick = { com.thermoguard.obd.service.MonitoringService.send(context, com.thermoguard.obd.service.MonitoringService.ACTION_RETRY_EXPERIMENTAL) },
+                enabled = monitor.ecuOnline, modifier = Modifier.padding(top = 8.dp).height(48.dp),
+            ) { Text("Reintentar lectura en el tablero") }
+        }
+
+        LabCard("Prueba guiada: validación A/C y ventilador") {
+            GuidedTestSection(lab, monitor, block)
         }
 
         LabCard("Monitoreo en vivo") {
@@ -265,6 +292,7 @@ fun MazdaPidLabScreen(onBack: () -> Unit) {
                 OutlinedButton(onClick = { mark(MarkerType.MECHANIC_NOTE, text = note); note = "" }, enabled = parked && note.isNotBlank()) { Text("Guardar") }
             }
             Note("El marcador del ventilador es lo que usted ve u oye; FAN_DUTY y FAN1/2/3_SW son órdenes de la PCM. Se guardan con la hora para compararlos en la gráfica.")
+            Note("A/C ON y OFF son su observación del climatizador. El estado del compresor (099B, relé 1101) y la solicitud (1104) son lecturas de la PCM, sin validar.")
             lab.markers.takeLast(8).reversed().forEach { m ->
                 Text("${time(m.at)} · ${m.type.label}" + (m.value?.let { " %.2f".format(Locale.US, it) } ?: "") + (m.text?.let { ": $it" } ?: ""),
                     color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall.merge(Tg.Tabular))
@@ -321,11 +349,13 @@ private fun CandidateCard(
                 Text("Fórmula experimental: ${s.formula} (${s.position})", color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
             }
             st?.frequencyHz?.let { Text("Actualización: cada %.1f s".format(Locale.US, 1 / it), color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall) }
+            c.acRole?.let { Text("Mide: ${it.label}", color = Tg.Cold, style = MaterialTheme.typography.bodySmall) }
+            if (!c.pollable) Text("Solo descubrimiento: nunca entra al sondeo periódico, al monitoreo en vivo ni a la prueba guiada.", color = Tg.Orange, style = MaterialTheme.typography.bodySmall)
             if (c.outsideBlGeneration) Text("OBDb lo filtra a otra generación: ${c.obdbFilter}", color = Tg.Orange, style = MaterialTheme.typography.bodySmall)
             Text("OBDb en años del BL: ${c.blEvidence}", color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
             if (c.note.isNotEmpty()) Text(c.note, color = Tg.TextSecondary, style = MaterialTheme.typography.bodySmall)
             Text(c.source, color = Tg.Grey, style = MaterialTheme.typography.labelSmall)
-            if (status.responded) {
+            if (status.responded && c.pollable) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked, onCheck)
                     Text("Monitorear en vivo", color = Tg.Text, style = MaterialTheme.typography.bodyMedium)
@@ -404,8 +434,7 @@ private fun iconFor(c: LabCandidate): TgIcon = when (c.id) {
     0x03B9, 0x1103, 0x0967 -> TgIcon.FAN
     0x16E9, 0x0968 -> TgIcon.BOLT
     0x16E8 -> TgIcon.TREND
-    0x1104 -> TgIcon.SNOW
-    else -> TgIcon.THERMO
+    else -> if (c.acRole != null) TgIcon.SNOW else TgIcon.THERMO
 }
 
 private fun time(ms: Long) = SimpleDateFormat("HH:mm:ss", Locale("es", "CO")).format(Date(ms))

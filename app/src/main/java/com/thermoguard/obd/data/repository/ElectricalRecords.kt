@@ -20,3 +20,25 @@ fun SampleEntity.withElectrical(r: ElectricalRow) = copy(
     voltageEcuV = r.ecuV, voltageEcuAt = r.ecuAt, voltageDeltaV = r.deltaV,
     voltageSource = r.source?.csv, voltageAgeMs = r.ageMs, voltageSampleId = r.sampleId, electricalEventId = r.eventId,
 )
+
+/**
+ * Columnas experimentales de la fila (v8 y v9): el valor original de la PCM con su trama y su antiguedad. Pasado
+ * [com.thermoguard.obd.core.fan.FanDemand.STALE_MS] la celda queda vacia: nunca un valor viejo como medicion nueva.
+ */
+fun SampleEntity.withExperimental(e: com.thermoguard.obd.core.fan.ExperimentalSnapshot, now: Long, correlationId: Long?): SampleEntity {
+    val stale = com.thermoguard.obd.core.fan.FanDemand.STALE_MS
+    fun age(at: Long?) = at?.let { now - it }?.takeIf { it in 0..stale }
+    val fanAge = age(e.fanAt)
+    val acAge = age(e.acAt)
+    val genVAge = age(e.genVAt)
+    val genFcAge = age(e.genFcAt)
+    return copy(
+        fanDutyPct = e.fanPct.takeIf { fanAge != null }, fanDutyRawHex = e.fanRaw.takeIf { fanAge != null }, fanDutyAgeMs = fanAge,
+        // 00 y 01 son la interpretacion experimental; otro valor queda vacio (desconocido) con la trama completa.
+        acState = e.acValue?.takeIf { acAge != null && (it == 0.0 || it == 1.0) }?.toInt(),
+        acStateRawHex = e.acRaw.takeIf { acAge != null }, acStateAgeMs = acAge,
+        genVPcm = e.genV.takeIf { genVAge != null }, genVRawHex = e.genVRaw.takeIf { genVAge != null }, genVAgeMs = genVAge,
+        genFcPct = e.genFcPct.takeIf { genFcAge != null }, genFcRawHex = e.genFcRaw.takeIf { genFcAge != null }, genFcAgeMs = genFcAge,
+        correlationEventId = correlationId,
+    )
+}

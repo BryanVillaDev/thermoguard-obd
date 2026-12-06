@@ -129,6 +129,7 @@ fun DashboardScreen(vm: DashboardViewModel, onOpenConnection: () -> Unit, onDriv
                 ScrollColumn(Modifier.weight(1f)) {
                     StatusStrip(state, compact = true)
                     HeroPanel(state.thermal, settings.thermal, gauge)
+                    FanDemandCard(state)
                 }
                 ScrollColumn(Modifier.weight(1f)) {
                     Banners(state, vm)
@@ -141,6 +142,7 @@ fun DashboardScreen(vm: DashboardViewModel, onOpenConnection: () -> Unit, onDriv
                 StatusStrip(state)
                 Banners(state, vm)
                 HeroPanel(state.thermal, settings.thermal, 340.dp)
+                FanDemandCard(state)
                 MetricsGrid(state, columns = 2)
                 SecondaryBlock(state, settings, vm, onDrivingMode)
             }

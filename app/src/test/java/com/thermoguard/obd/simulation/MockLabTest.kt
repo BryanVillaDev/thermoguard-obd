@@ -27,7 +27,7 @@ class MockLabTest {
         val ctx = IdContext(c.is11BitCan, false, c.detectSupportedPids(init.firstBitmap), c.probeAtf())
         var s = LabState()
         for (step in IdStep.entries) {
-            val x = if (step.withHeaders) c.experimental(null, listOf(step.command)).single()
+            val x = if (step.withHeaders) c.experimental(step.requestHeader, listOf(step.command)).single()
             else c.command(step.command).let { com.thermoguard.obd.core.obd.RawExchange(step.command, it, c.lastRaw, 0) }
             s = s.onIdentify(step, x, BaseSample(), ctx)
         }
@@ -36,6 +36,8 @@ class MockLabTest {
         assertEquals("SIMCAL-LF-0000", id.calibration["7E8"]) // multitrama reensamblada
         assertEquals("ECM-EngineControl", id.ecuName["7E8"])
         assertEquals("1234ABCD", id.cvn["7E8"])
+        // El simulador respeta ATSH: 221E1C con 7E0 no lo contesta el TCM (que si contesta con 7E1).
+        assertEquals(true, id.physicalAddressingHonored)
 
         val gen = MazdaLabCatalog.byKey.getValue("PCM_16E9")
         val r = LabClassifier.classify(gen, c.experimental("7E0", listOf(gen.command)).single().response)

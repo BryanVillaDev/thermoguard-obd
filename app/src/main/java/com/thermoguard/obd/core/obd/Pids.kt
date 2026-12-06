@@ -12,7 +12,7 @@ enum class Metric(
     RPM(0x0C, "RPM", "rpm", 1500),
     SPEED(0x0D, "Velocidad", "km/h", 1500),
     ENGINE_LOAD(0x04, "Carga motor", "%", 2000),
-    ECU_VOLTAGE(0x42, "Voltaje ECU", "V", 5000),
+    ECU_VOLTAGE(0x42, "Voltaje ECU", "V", 2500),
     INTAKE_TEMP(0x0F, "Temp. admision", "°C", 8000),
     OIL_TEMP(0x5C, "Temp. aceite", "°C", 8000),
 
@@ -26,13 +26,44 @@ enum class Metric(
      * Temperatura del aceite de la caja automatica (ATF): DID 1E1C de Mazda/Ford por modo 22, con la
      * cabecera del modulo que conteste (TCM 7E1 o PCM 7E0). No es OBD-II estandar: se sondea al conectar.
      */
-    ATF_TEMP(-2, "Temp. ATF", "°C", 5000);
+    ATF_TEMP(-2, "Temp. ATF", "°C", 5000),
+
+    /**
+     * Demanda de la PCM al electroventilador (DID 03B9, 7E0 a 7E8). Experimental: solo entra al sondeo si
+     * respondio positivo en esta conexion y nunca decide alertas ni el estado termico.
+     */
+    FAN_DUTY(-3, "Demanda electroventilador (PCM)", "%", 1500),
+
+    /** Estado del compresor del A/C segun OBDb (DID 099B, byte A: 0 apagado, 1 encendido). Experimental. */
+    AC_STATE(-4, "Compresor A/C", "", 2500),
+
+    /** Voltaje de salida del generador calculado por la PCM (DID 16E9, uint16BE / 8). Experimental. */
+    GEN_V(-5, "Voltaje alternador (PCM)", "V", 4000),
+
+    /** Duty de la bobina de campo del generador (DID 16E8, uint16BE x 200 / 65535). Experimental. */
+    GEN_FC(-6, "Excitación alternador (PCM)", "%", 4000);
 
     val command: String get() = when (this) {
         ADAPTER_VOLTAGE -> "ATRV"
         ATF_TEMP -> ATF_DID_COMMAND
+        FAN_DUTY, AC_STATE, GEN_V, GEN_FC -> "22%04X".format(experimentalDid!!)
         else -> "01%02X".format(pid)
     }
+
+    /** DID de modo 22 en la PCM (7E0) de las metricas experimentales; null en el resto. */
+    val experimentalDid: Int? get() = when (this) {
+        FAN_DUTY -> 0x03B9
+        AC_STATE -> 0x099B
+        GEN_V -> 0x16E9
+        GEN_FC -> 0x16E8
+        else -> null
+    }
+
+    /** Bytes de datos exactos tras 62 DIDhi DIDlo. */
+    val experimentalDataBytes: Int get() = 2 // 099B tambien trae 2 bytes (OBDb 7E80562099B0100 y este carro 62 09 9B 04 00); se usa el A
+
+    /** Varios comandos por lectura (ATSH, consulta y restauracion de 7DF): ocupa mas el adaptador. */
+    val multiCommand: Boolean get() = this == ATF_TEMP || experimentalDid != null
 
     /** Fuera del modo 01: no aparece en los bitmaps de PIDs soportados. */
     val isStandardPid: Boolean get() = pid >= 0
@@ -59,6 +90,11 @@ object PidDecoder {
             // shortcut: formula comunitaria (SIGNED(A)*256+B)/16 sin confirmar en el BL; el CSV guarda 2 decimales
             // para recuperar el crudo (valor*16) y recalibrar con una lectura de referencia.
             Metric.ATF_TEMP -> if (need(2)) (((d[0].toByte().toInt()) * 256 + d[1]) / 16.0).takeIf { it in -40.0..160.0 } else null
+            // OBDb MAZDA3_COOLING_FAN_DUTY: uint16BE x 40 / 13107. Sin tope: mas de 100 % se conserva y se marca.
+            Metric.FAN_DUTY -> if (need(2)) (d[0] * 256 + d[1]) * 40.0 / 13107.0 else null
+            Metric.AC_STATE -> if (need(1)) d[0].toDouble() else null
+            Metric.GEN_V -> if (need(2)) (d[0] * 256 + d[1]) / 8.0 else null
+            Metric.GEN_FC -> if (need(2)) (d[0] * 256 + d[1]) * 200.0 / 65535.0 else null
         }
     }
 
@@ -66,6 +102,7 @@ object PidDecoder {
     fun decodeResponse(metric: Metric, response: ElmResponse): Double? {
         if (response !is ElmResponse.Ok) return null
         if (metric == Metric.ADAPTER_VOLTAGE) return parseAtrv(response.lines)
+        if (metric.experimentalDid != null) return ExperimentalDid.payload(metric, response)?.let { decode(metric, it) }
         // Con el motor en marcha varios modulos contestan 0131, cada uno con su propio contador y en orden
         // variable: se toma siempre el mayor para no saltar de una serie a otra.
         if (metric == Metric.DISTANCE_SINCE_CLEAR) {

@@ -8,7 +8,9 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
@@ -28,6 +30,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import com.thermoguard.obd.MainActivity
 import com.thermoguard.obd.alerts.Notifications
 import com.thermoguard.obd.data.preferences.AppPreferences
@@ -286,6 +289,14 @@ class OverlayBubbleView(context: Context) : View(context) {
     private val cellLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { letterSpacing = 0.08f; typeface = medium }
     private val cellValuePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.SANS_SERIF; fontFeatureSettings = "tnum" }
     private val rect = RectF()
+    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glyphStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val blade = Path()
+
+    /** Giro del ventilador mini: solo con demanda, con la vista agregada y con animaciones del sistema activas. */
+    private var spinAnimator: ValueAnimator? = null
+    private var fanAngle = 0f
+    private var lastSpinFrame = 0L
 
     private var mw = 0
     private var mh = 0
@@ -310,7 +321,9 @@ class OverlayBubbleView(context: Context) : View(context) {
         if (n == m) return false
         m = n
         contentDescription = "Refrigerante ${n.temp}" + (n.label?.let { ", $it" } ?: "") +
-            n.cells.joinToString("") { ", ${it.label.lowercase()} ${it.value}" }
+            n.cells.joinToString("") { ", ${it.label.lowercase()} ${it.value}" } +
+            n.rows.joinToString("") { ", ${it.label.lowercase()} ${it.value}" }
+        updateSpin()
         invalidate()
         return resize()
     }
@@ -351,11 +364,13 @@ class OverlayBubbleView(context: Context) : View(context) {
         cols = if (n == 0) 0 else min(min(n, 3), fit)
         val rows = if (n == 0) 0 else (n + cols - 1) / cols
         val cellsW = if (cols == 0) 0f else cols * cellW() + (cols - 1) * gap()
-        val contentW = maxOf(topW, labelW, cellsW, px(72f))
+        val rowsW = m.rows.maxOfOrNull { r -> rowH() + px(6f) + cellValuePaint.measureText(r.value) + px(6f) + cellLabelPaint.measureText(r.label) } ?: 0f
+        val contentW = maxOf(topW, labelW, cellsW, rowsW, px(72f))
         val w = min(contentW + 2 * pad + accentW(), maxW)
         var h = pad + tempH() + pad
         if (m.label != null) h += px(7f) + labelPaint.textSize
         if (rows > 0) h += px(10f) + rows * cellH() + (rows - 1) * px(6f)
+        if (m.rows.isNotEmpty()) h += m.rows.size * (px(8f) + rowH())
 
         val nw = w.roundToInt()
         val nh = h.roundToInt()
@@ -364,6 +379,40 @@ class OverlayBubbleView(context: Context) : View(context) {
         if (changed) requestLayout()
         return changed
     }
+
+    private fun spin(): Float = m.rows.maxOfOrNull { it.spin } ?: 0f
+
+    private fun updateSpin() {
+        val run = spin() > 0f && isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()
+        if (!run) { spinAnimator?.cancel(); spinAnimator = null; return }
+        if (spinAnimator != null) return
+        lastSpinFrame = SystemClock.uptimeMillis()
+        spinAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1000
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                val now = SystemClock.uptimeMillis()
+                fanAngle = (fanAngle + spin() * MAX_DEG_PER_SEC * (now - lastSpinFrame) / 1000f) % 360f
+                lastSpinFrame = now
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateSpin()
+    }
+
+    override fun onDetachedFromWindow() {
+        spinAnimator?.cancel()
+        spinAnimator = null
+        super.onDetachedFromWindow()
+    }
+
+    private fun rowH() = px(18f)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(mw, mh)
@@ -440,12 +489,71 @@ class OverlayBubbleView(context: Context) : View(context) {
                 canvas.drawText(c.label, cx, cy + cellLabelPaint.textSize * TOP_K, cellLabelPaint)
                 canvas.drawText(c.value, cx, cy + cellH(), cellValuePaint)
             }
+            val rowsN = (m.cells.size + cols - 1) / cols
+            y = top + rowsN * cellH() + (rowsN - 1) * px(6f)
         }
+
+        // Filas experimentales: icono, valor y etiqueta corta (mismo estilo que las celdas).
+        for (r in m.rows) {
+            val top = y + px(8f)
+            val cy = top + rowH() / 2
+            val cx = x0 + rowH() / 2
+            val color = if (m.critical) TEXT else r.color
+            when (r.glyph) {
+                OverlayGlyph.FAN -> drawFan(canvas, cx, cy, rowH() / 2, color, r.dashed)
+                OverlayGlyph.SNOW -> drawSnow(canvas, cx, cy, rowH() / 2, color)
+            }
+            cellValuePaint.color = color
+            val vx = x0 + rowH() + px(6f)
+            canvas.drawText(r.value, vx, cy + cellValuePaint.textSize * TOP_K / 2, cellValuePaint)
+            cellLabelPaint.color = if (m.critical) TEXT_DIM else SECONDARY
+            canvas.drawText(r.label, vx + cellValuePaint.measureText(r.value) + px(6f), cy + cellLabelPaint.textSize * TOP_K / 2, cellLabelPaint)
+            y = top + rowH()
+        }
+        cellValuePaint.color = TEXT
 
         if (m.critical) postInvalidateDelayed(50)
     }
 
+    /** Aro fino (punteado si es desconocido) y 5 aspas giradas [fanAngle] grados. */
+    private fun drawFan(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int, dashed: Boolean) {
+        glyphStroke.color = color
+        glyphStroke.strokeWidth = d * scale
+        glyphStroke.pathEffect = if (dashed) DashPathEffect(floatArrayOf(2 * d * scale, 2 * d * scale), 0f) else null
+        canvas.drawCircle(cx, cy, r - glyphStroke.strokeWidth, glyphStroke)
+        glyphPaint.color = color
+        canvas.save()
+        canvas.rotate(fanAngle, cx, cy)
+        for (i in 0 until 5) {
+            canvas.save()
+            canvas.rotate(i * 72f, cx, cy)
+            blade.reset()
+            blade.moveTo(cx, cy - r * 0.16f)
+            blade.cubicTo(cx - r * 0.34f, cy - r * 0.30f, cx - r * 0.26f, cy - r * 0.70f, cx + r * 0.02f, cy - r * 0.74f)
+            blade.cubicTo(cx + r * 0.20f, cy - r * 0.60f, cx + r * 0.16f, cy - r * 0.30f, cx + r * 0.08f, cy - r * 0.14f)
+            blade.close()
+            canvas.drawPath(blade, glyphPaint)
+            canvas.restore()
+        }
+        canvas.restore()
+        canvas.drawCircle(cx, cy, r * 0.16f, glyphPaint)
+    }
+
+    private fun drawSnow(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
+        glyphStroke.color = color
+        glyphStroke.strokeWidth = 1.4f * d * scale
+        glyphStroke.pathEffect = null
+        for (i in 0 until 3) {
+            val a = Math.toRadians(i * 60.0 + 90.0)
+            val dx = (kotlin.math.cos(a) * r * 0.85).toFloat()
+            val dy = (kotlin.math.sin(a) * r * 0.85).toFloat()
+            canvas.drawLine(cx - dx, cy - dy, cx + dx, cy + dy, glyphStroke)
+        }
+    }
+
     private companion object {
+        /** Velocidad maxima del ventilador mini (100 % de demanda): dos vueltas por segundo, como la tarjeta. */
+        const val MAX_DEG_PER_SEC = 720f
         /** Altura aproximada de las cifras respecto al tamano de letra. */
         const val TOP_K = 0.74f
         val BG = 0xFF0B0D10.toInt()
