@@ -66,4 +66,27 @@ class MigrationTest {
         val fields = SampleEntity::class.java.declaredFields.associateBy { it.name }
         for (name in added.keys) assertTrue("SampleEntity no tiene $name", name in fields)
     }
+
+    /** 9 a 10: solo agrega columnas; cada una existe en SampleEntity con el tipo que Room le da. */
+    @Test fun migration9to10OnlyAddsTheNewSampleColumns() {
+        val (db, sql) = record()
+        ThermoGuardDatabase.MIGRATION_9_10.migrate(db)
+        assertEquals(9, ThermoGuardDatabase.MIGRATION_9_10.startVersion)
+        assertEquals(10, ThermoGuardDatabase.MIGRATION_9_10.endVersion)
+        sql.forEach { assertTrue(it, it.startsWith("ALTER TABLE samples ADD COLUMN ")) }
+        val added = sql.associate { it.removePrefix("ALTER TABLE samples ADD COLUMN ").split(' ').let { (n, t) -> n to t } }
+        assertEquals(23, added.size)
+        assertTrue("markNote" in added && "burstEventId" in added && "distanceObdKm" in added)
+        val fields = SampleEntity::class.java.declaredFields.associateBy { it.name }
+        for ((name, type) in added) {
+            val f = fields[name] ?: error("SampleEntity no tiene $name")
+            val roomType = when (f.type) {
+                java.lang.String::class.java -> "TEXT"
+                java.lang.Long::class.java, java.lang.Integer::class.java -> "INTEGER"
+                java.lang.Double::class.java -> "REAL"
+                else -> error("$name con tipo no anulable ${f.type}")
+            }
+            assertEquals(name, roomType, type)
+        }
+    }
 }

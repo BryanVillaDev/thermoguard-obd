@@ -1,0 +1,1018 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 10,
+    "identityHash": "c20c92bce2b27257a56480ebc9f14a7b",
+    "entities": [
+      {
+        "tableName": "sessions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER, `simulated` INTEGER NOT NULL, `scenario` TEXT, `deviceName` TEXT, `maxCoolantC` REAL, `avgCoolantC` REAL, `warningCount` INTEGER NOT NULL, `criticalCount` INTEGER NOT NULL, `secondsAbove105` REAL NOT NULL, `secondsIdleEngineOn` REAL NOT NULL, `disconnectCount` INTEGER NOT NULL, `distanceKm` REAL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "startedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "endedAt",
+            "columnName": "endedAt",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "simulated",
+            "columnName": "simulated",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scenario",
+            "columnName": "scenario",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "deviceName",
+            "columnName": "deviceName",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "maxCoolantC",
+            "columnName": "maxCoolantC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "avgCoolantC",
+            "columnName": "avgCoolantC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "warningCount",
+            "columnName": "warningCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "criticalCount",
+            "columnName": "criticalCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "secondsAbove105",
+            "columnName": "secondsAbove105",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "secondsIdleEngineOn",
+            "columnName": "secondsIdleEngineOn",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "disconnectCount",
+            "columnName": "disconnectCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "distanceKm",
+            "columnName": "distanceKm",
+            "affinity": "REAL",
+            "notNull": false
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "samples",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `timestamp` INTEGER NOT NULL, `coolantC` REAL, `rpm` REAL, `speedKmh` REAL, `engineLoadPct` REAL, `voltageV` REAL, `trendCPerMin` REAL, `thermalState` TEXT NOT NULL, `dataQuality` TEXT NOT NULL, `atfC` REAL, `idleTotalSec` REAL, `idleStreakSec` REAL, `distanceKm` REAL, `voltageFlag` TEXT, `drivingContext` TEXT, `engineRunning` INTEGER, `trend30` REAL, `trend60` REAL, `recoveryType` TEXT, `fanCycleInferred` INTEGER, `fanEvidence` TEXT, `fanDutyPct` REAL, `predicted60` REAL, `thermalAnomaly` INTEGER, `voltageAtrvRaw` TEXT, `voltageAtrvV` REAL, `voltageAtrvAt` INTEGER, `voltageEcuV` REAL, `voltageEcuAt` INTEGER, `voltageDeltaV` REAL, `voltageSource` TEXT, `voltageAgeMs` INTEGER, `voltageSampleId` INTEGER, `electricalEventId` INTEGER, `fanDutyRawHex` TEXT, `fanDutyAgeMs` INTEGER, `acState` INTEGER, `acStateRawHex` TEXT, `genVPcm` REAL, `genFcPct` REAL, `correlationEventId` INTEGER, `genVRawHex` TEXT, `genVAgeMs` INTEGER, `genFcRawHex` TEXT, `genFcAgeMs` INTEGER, `acStateAgeMs` INTEGER, `ectAgeMs` INTEGER, `iatC` REAL, `mafGs` REAL, `mapKpa` REAL, `timingDeg` REAL, `stftPct` REAL, `ltftPct` REAL, `runTimeS` REAL, `ambientC` REAL, `baroKpa` REAL, `oilC` REAL, `burstEventId` INTEGER, `markType` TEXT, `markValue` TEXT, `markNote` TEXT, `acManual` TEXT, `gearManual` TEXT, `lightsManual` TEXT, `gpsSpeedKmh` REAL, `gpsAltitudeM` REAL, `gpsSlopePct` REAL, `distanceObdKm` REAL, `pitchDeg` REAL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "timestamp",
+            "columnName": "timestamp",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "coolantC",
+            "columnName": "coolantC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "rpm",
+            "columnName": "rpm",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "speedKmh",
+            "columnName": "speedKmh",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "engineLoadPct",
+            "columnName": "engineLoadPct",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageV",
+            "columnName": "voltageV",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "trendCPerMin",
+            "columnName": "trendCPerMin",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "thermalState",
+            "columnName": "thermalState",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dataQuality",
+            "columnName": "dataQuality",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "atfC",
+            "columnName": "atfC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "idleTotalSec",
+            "columnName": "idleTotalSec",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "idleStreakSec",
+            "columnName": "idleStreakSec",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "distanceKm",
+            "columnName": "distanceKm",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageFlag",
+            "columnName": "voltageFlag",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "drivingContext",
+            "columnName": "drivingContext",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "engineRunning",
+            "columnName": "engineRunning",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "trend30",
+            "columnName": "trend30",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "trend60",
+            "columnName": "trend60",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "recoveryType",
+            "columnName": "recoveryType",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "fanCycleInferred",
+            "columnName": "fanCycleInferred",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "fanEvidence",
+            "columnName": "fanEvidence",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "fanDutyPct",
+            "columnName": "fanDutyPct",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "predicted60",
+            "columnName": "predicted60",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "thermalAnomaly",
+            "columnName": "thermalAnomaly",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageAtrvRaw",
+            "columnName": "voltageAtrvRaw",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageAtrvV",
+            "columnName": "voltageAtrvV",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageAtrvAt",
+            "columnName": "voltageAtrvAt",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageEcuV",
+            "columnName": "voltageEcuV",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageEcuAt",
+            "columnName": "voltageEcuAt",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageDeltaV",
+            "columnName": "voltageDeltaV",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageSource",
+            "columnName": "voltageSource",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageAgeMs",
+            "columnName": "voltageAgeMs",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "voltageSampleId",
+            "columnName": "voltageSampleId",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "electricalEventId",
+            "columnName": "electricalEventId",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "fanDutyRawHex",
+            "columnName": "fanDutyRawHex",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "fanDutyAgeMs",
+            "columnName": "fanDutyAgeMs",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "acState",
+            "columnName": "acState",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "acStateRawHex",
+            "columnName": "acStateRawHex",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "genVPcm",
+            "columnName": "genVPcm",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "genFcPct",
+            "columnName": "genFcPct",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "correlationEventId",
+            "columnName": "correlationEventId",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "genVRawHex",
+            "columnName": "genVRawHex",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "genVAgeMs",
+            "columnName": "genVAgeMs",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "genFcRawHex",
+            "columnName": "genFcRawHex",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "genFcAgeMs",
+            "columnName": "genFcAgeMs",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "acStateAgeMs",
+            "columnName": "acStateAgeMs",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "ectAgeMs",
+            "columnName": "ectAgeMs",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "iatC",
+            "columnName": "iatC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "mafGs",
+            "columnName": "mafGs",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "mapKpa",
+            "columnName": "mapKpa",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "timingDeg",
+            "columnName": "timingDeg",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "stftPct",
+            "columnName": "stftPct",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "ltftPct",
+            "columnName": "ltftPct",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "runTimeS",
+            "columnName": "runTimeS",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "ambientC",
+            "columnName": "ambientC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "baroKpa",
+            "columnName": "baroKpa",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "oilC",
+            "columnName": "oilC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "burstEventId",
+            "columnName": "burstEventId",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "markType",
+            "columnName": "markType",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "markValue",
+            "columnName": "markValue",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "markNote",
+            "columnName": "markNote",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "acManual",
+            "columnName": "acManual",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "gearManual",
+            "columnName": "gearManual",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "lightsManual",
+            "columnName": "lightsManual",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "gpsSpeedKmh",
+            "columnName": "gpsSpeedKmh",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "gpsAltitudeM",
+            "columnName": "gpsAltitudeM",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "gpsSlopePct",
+            "columnName": "gpsSlopePct",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "distanceObdKm",
+            "columnName": "distanceObdKm",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "pitchDeg",
+            "columnName": "pitchDeg",
+            "affinity": "REAL",
+            "notNull": false
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_samples_sessionId",
+            "unique": false,
+            "columnNames": [
+              "sessionId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_samples_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "sessions",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "sessionId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `timestamp` INTEGER NOT NULL, `type` TEXT NOT NULL, `message` TEXT NOT NULL, `coolantC` REAL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "timestamp",
+            "columnName": "timestamp",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "message",
+            "columnName": "message",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "coolantC",
+            "columnName": "coolantC",
+            "affinity": "REAL",
+            "notNull": false
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_events_sessionId",
+            "unique": false,
+            "columnNames": [
+              "sessionId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_events_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "sessions",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "sessionId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "thermal_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER NOT NULL, `type` TEXT NOT NULL, `startC` REAL, `peakC` REAL, `minC` REAL, `dropC` REAL, `durationSec` REAL NOT NULL, `coolRateCPerMin` REAL, `avgSpeedKmh` REAL, `avgRpm` REAL, `avgLoadPct` REAL, `loadRangePct` REAL, `context` TEXT, `quality` TEXT, `fanEvidence` TEXT, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "startedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "endedAt",
+            "columnName": "endedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startC",
+            "columnName": "startC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "peakC",
+            "columnName": "peakC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "minC",
+            "columnName": "minC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "dropC",
+            "columnName": "dropC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "durationSec",
+            "columnName": "durationSec",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "coolRateCPerMin",
+            "columnName": "coolRateCPerMin",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "avgSpeedKmh",
+            "columnName": "avgSpeedKmh",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "avgRpm",
+            "columnName": "avgRpm",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "avgLoadPct",
+            "columnName": "avgLoadPct",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "loadRangePct",
+            "columnName": "loadRangePct",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "context",
+            "columnName": "context",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "quality",
+            "columnName": "quality",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "fanEvidence",
+            "columnName": "fanEvidence",
+            "affinity": "TEXT",
+            "notNull": false
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_thermal_events_sessionId",
+            "unique": false,
+            "columnNames": [
+              "sessionId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_thermal_events_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "sessions",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "sessionId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "thermal_observations",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `at` INTEGER NOT NULL, `kind` TEXT NOT NULL, `context` TEXT, `value` REAL NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "at",
+            "columnName": "at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "context",
+            "columnName": "context",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "value",
+            "columnName": "value",
+            "affinity": "REAL",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_thermal_observations_sessionId",
+            "unique": false,
+            "columnNames": [
+              "sessionId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_thermal_observations_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "sessions",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "sessionId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "electrical_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `eventNo` INTEGER NOT NULL, `at` INTEGER NOT NULL, `type` TEXT NOT NULL, `category` TEXT NOT NULL, `severity` TEXT NOT NULL, `source` TEXT, `sampleId` INTEGER, `raw` TEXT, `valueV` REAL, `otherV` REAL, `deltaV` REAL, `engineState` TEXT NOT NULL, `rpm` REAL, `speedKmh` REAL, `coolantC` REAL, `drivingContext` TEXT, `independentCount` INTEGER NOT NULL, `message` TEXT NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eventNo",
+            "columnName": "eventNo",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "at",
+            "columnName": "at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "category",
+            "columnName": "category",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "severity",
+            "columnName": "severity",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "sampleId",
+            "columnName": "sampleId",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "raw",
+            "columnName": "raw",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "valueV",
+            "columnName": "valueV",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "otherV",
+            "columnName": "otherV",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "deltaV",
+            "columnName": "deltaV",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "engineState",
+            "columnName": "engineState",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rpm",
+            "columnName": "rpm",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "speedKmh",
+            "columnName": "speedKmh",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "coolantC",
+            "columnName": "coolantC",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "drivingContext",
+            "columnName": "drivingContext",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "independentCount",
+            "columnName": "independentCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "message",
+            "columnName": "message",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_electrical_events_sessionId",
+            "unique": false,
+            "columnNames": [
+              "sessionId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_electrical_events_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "sessions",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "sessionId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      }
+    ],
+    "views": [],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c20c92bce2b27257a56480ebc9f14a7b')"
+    ]
+  }
+}

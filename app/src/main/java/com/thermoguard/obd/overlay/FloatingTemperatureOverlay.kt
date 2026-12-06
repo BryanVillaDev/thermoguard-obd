@@ -54,6 +54,8 @@ class FloatingTemperatureOverlay(
     context: Context,
     private val prefs: AppPreferences,
     private val scope: CoroutineScope,
+    /** Toques de la pagina 2 (prueba de ruta): el servicio los convierte en marcas. */
+    private val onHubAction: (HubAction) -> Unit = {},
 ) {
     private val ctx = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -61,6 +63,13 @@ class FloatingTemperatureOverlay(
     private val density = ctx.resources.displayMetrics.density
 
     private var view: OverlayBubbleView? = null
+    /** Ventana del hub: pagina 1 (burbuja) o pagina 2 (prueba de ruta) y los puntos de pagina. */
+    private var root: android.widget.LinearLayout? = null
+    private var routeView: RouteHubView? = null
+    private var dots: PageDotsView? = null
+    private var page = 0
+    private var pageLoaded = false
+    private var clearFlash: Runnable? = null
     private var params: WindowManager.LayoutParams? = null
     private var added = false
     private var locked = false
@@ -81,7 +90,7 @@ class FloatingTemperatureOverlay(
                 val p = params ?: return@post
                 if (!added) return@post
                 v.resize()
-                place(v, p)
+                place(p)
                 relayout()
             }
         }
@@ -96,6 +105,15 @@ class FloatingTemperatureOverlay(
             items = settings.overlayItems
             val v = view ?: OverlayBubbleView(ctx).also { view = it }
             v.configure(settings.overlaySize.scale, settings.overlayOpacity)
+            val rv = routeView ?: RouteHubView(ctx).also { routeView = it }
+            val dv = dots ?: PageDotsView(ctx).also { dots = it }
+            val rootView = root ?: android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                addView(v); addView(rv); addView(dv)
+            }.also { root = it }
+            if (!pageLoaded) { pageLoaded = true; scope.launch { val pg = prefs.hubPage(); main.post { setPage(pg.coerceIn(0, 1), save = false) } } }
+            setPage(page, save = false)
             if (!posLoaded) {
                 posLoaded = true
                 wantY = settings.overlayY
@@ -108,11 +126,11 @@ class FloatingTemperatureOverlay(
                 0,
                 PixelFormat.TRANSLUCENT,
             ).apply { gravity = Gravity.TOP or Gravity.START }.also { params = it }
-            applyMode(v, p)
-            place(v, p)
+            applyMode(rootView, p)
+            place(p)
             if (!added) {
                 added = try {
-                    wm.addView(v, p); true
+                    wm.addView(rootView, p); true
                 } catch (e: Exception) {
                     // BadTokenException / SecurityException: permiso revocado. Se queda oculto.
                     false
@@ -126,16 +144,38 @@ class FloatingTemperatureOverlay(
 
     fun update(state: MonitorState) {
         val m = OverlayModel.from(state, items)
+        val rm = RouteHubModel.from(state)
         main.post {
             val v = view ?: return@post
+            routeView?.setModel(rm)
             val resized = v.setModel(m)
-            if (resized && added) params?.let { place(v, it); relayout() }
+            if (resized && added) params?.let { place(it); relayout() }
+        }
+    }
+
+    /** Pagina 0 = lo de siempre, 1 = prueba de ruta. Fijado (modo conduccion, sin toques) solo la 1 no sirve: queda la 0. */
+    private fun setPage(n: Int, save: Boolean = true) {
+        page = if (locked) 0 else n.coerceIn(0, 1)
+        view?.visibility = if (page == 0) View.VISIBLE else View.GONE
+        routeView?.visibility = if (page == 1) View.VISIBLE else View.GONE
+        dots?.visibility = if (locked) View.GONE else View.VISIBLE
+        dots?.page = page
+        if (save) scope.launch { prefs.setHubPage(page) }
+        if (added) params?.let { place(it); relayout() }
+    }
+
+    /** Aviso de 1 s dentro del hub con lo que se marco (sin dialogos ni toasts). */
+    fun flash(text: String) {
+        main.post {
+            routeView?.showFlash(text)
+            clearFlash?.let(main::removeCallbacks)
+            clearFlash = Runnable { routeView?.showFlash(null) }.also { main.postDelayed(it, 1000) }
         }
     }
 
     fun hide() {
         main.post {
-            val v = view ?: return@post
+            val v = root ?: return@post
             snap?.cancel()
             dragging = false
             if (added) detach(v)
@@ -149,7 +189,7 @@ class FloatingTemperatureOverlay(
     }
 
     private fun relayout() {
-        val v = view ?: return
+        val v = root ?: return
         val p = params ?: return
         if (!added) return
         try {
@@ -161,7 +201,7 @@ class FloatingTemperatureOverlay(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun applyMode(v: OverlayBubbleView, p: WindowManager.LayoutParams) {
+    private fun applyMode(v: View, p: WindowManager.LayoutParams) {
         // Siempre NOT_FOCUSABLE: nunca roba el teclado ni el foco al navegador.
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         if (locked) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -170,9 +210,8 @@ class FloatingTemperatureOverlay(
         p.alpha = if (locked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             min(0.8f, ctx.getSystemService(InputManager::class.java)?.maximumObscuringOpacityForTouch ?: 0.8f)
         } else 1f
-        v.setOnTouchListener(if (locked) null else DragListener())
-        v.setOnClickListener(if (locked) null else View.OnClickListener { openApp() })
-        if (locked) v.isClickable = false
+        v.setOnTouchListener(if (locked) null else HubTouch())
+        if (locked) { v.isClickable = false; setPage(0, save = false) }
     }
 
     private fun openApp() {
@@ -208,20 +247,29 @@ class FloatingTemperatureOverlay(
 
     private fun edgeX(w: Int, right: Boolean): Int = if (right) screen().width() - w - dp(8) else dp(8)
 
-    private fun place(v: OverlayBubbleView, p: WindowManager.LayoutParams) {
+    private fun hubW(): Int = if (page == 1) routeView?.widthPx() ?: 0 else view?.widthPx() ?: 0
+    private fun hubH(): Int = (if (page == 1) routeView?.heightPx() ?: 0 else view?.heightPx() ?: 0) + if (locked) 0 else dp(14)
+
+    private fun place(p: WindowManager.LayoutParams) {
         if (dragging || snap?.isRunning == true) return
-        p.x = edgeX(v.widthPx(), rightEdge)
-        p.y = clampY(if (wantY < 0) dp(56) else wantY, v.heightPx())
+        p.x = edgeX(hubW(), rightEdge)
+        p.y = clampY(if (wantY < 0) dp(56) else wantY, hubH())
     }
 
     private fun dp(v: Int) = (v * density).roundToInt()
 
-    private inner class DragListener : View.OnTouchListener {
-        private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+    /**
+     * Arrastrar desde la cabecera mueve el hub; deslizar en horizontal sobre el contenido cambia de pagina;
+     * un toque abre la app (pagina 1) o marca (pagina 2). La logica esta en [HubGesture], probada sin Android.
+     */
+    private inner class HubTouch : View.OnTouchListener {
+        private val gesture = HubGesture(ViewConfiguration.get(ctx).scaledTouchSlop.toFloat(), dp(48).toFloat())
         private var downRawX = 0f
         private var downRawY = 0f
         private var startX = 0
         private var startY = 0
+
+        private fun headerBottom(): Float = if (page == 1) routeView?.headerPx() ?: 0f else view?.headerPx() ?: 0f
 
         override fun onTouch(v: View, e: MotionEvent): Boolean {
             val p = params ?: return false
@@ -230,18 +278,23 @@ class FloatingTemperatureOverlay(
                     snap?.cancel()
                     dragging = false
                     downRawX = e.rawX; downRawY = e.rawY; startX = p.x; startY = p.y
+                    gesture.down(e.x, e.y, headerBottom())
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = e.rawX - downRawX
-                    val dy = e.rawY - downRawY
-                    if (!dragging && (abs(dx) > slop || abs(dy) > slop)) dragging = true
-                    if (dragging) {
-                        p.x = (startX + dx.roundToInt()).coerceIn(0, max(0, screen().width() - v.width))
-                        p.y = clampY(startY + dy.roundToInt(), v.height)
-                        relayout()
+                MotionEvent.ACTION_MOVE -> if (gesture.move(e.x, e.y)) {
+                    dragging = true
+                    p.x = (startX + (e.rawX - downRawX).roundToInt()).coerceIn(0, max(0, screen().width() - v.width))
+                    p.y = clampY(startY + (e.rawY - downRawY).roundToInt(), v.height)
+                    relayout()
+                }
+                MotionEvent.ACTION_UP -> when (val res = gesture.up(e.x, e.y)) {
+                    HubGesture.Result.DragEnd -> drop(v, p)
+                    is HubGesture.Result.Page -> setPage(page + res.delta)
+                    is HubGesture.Result.Tap -> if (page == 0) { v.performClick(); openApp() } else {
+                        val rv = routeView
+                        rv?.hit(res.x - rv.left, res.y - rv.top)?.let(onHubAction)
                     }
+                    HubGesture.Result.None -> {}
                 }
-                MotionEvent.ACTION_UP -> if (dragging) drop(v, p) else v.performClick()
                 MotionEvent.ACTION_CANCEL -> if (dragging) drop(v, p)
             }
             return true
@@ -339,6 +392,8 @@ class OverlayBubbleView(context: Context) : View(context) {
 
     fun widthPx() = mw
     fun heightPx() = mh
+    /** Fila de la temperatura: desde ahi se arrastra el hub. */
+    fun headerPx(): Float = pad() + tempH() + pad()
 
     /** Recalcula el tamano segun modelo, escala y ancho de pantalla; true si cambio. */
     fun resize(): Boolean {

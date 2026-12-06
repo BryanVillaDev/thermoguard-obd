@@ -32,6 +32,21 @@ class PidDecoderTest {
         assertEquals(-40.0, decode(Metric.COOLANT, "41 05 00\r")!!, 0.0)
     }
 
+    /** Secundarios estandar a 10 s, con valores de ejemplo de SAE J1979. */
+    @Test fun standardSecondaryPids() {
+        assertEquals(30.0, decode(Metric.INTAKE_TEMP, "41 0F 46")!!, 1e-9)
+        assertEquals(4.6, decode(Metric.MAF, "41 10 01 CC")!!, 1e-9)
+        assertEquals(33.0, decode(Metric.MAP, "41 0B 21")!!, 1e-9)
+        assertEquals(8.0, decode(Metric.TIMING_ADVANCE, "41 0E 90")!!, 1e-9)
+        assertEquals(-3.125, decode(Metric.STFT1, "41 06 7C")!!, 1e-9)
+        assertEquals(1.5625, decode(Metric.LTFT1, "41 07 82")!!, 1e-9)
+        assertEquals(300.0, decode(Metric.RUN_TIME, "41 1F 01 2C")!!, 1e-9)
+        assertEquals(24.0, decode(Metric.AMBIENT_TEMP, "41 46 40")!!, 1e-9)
+        assertEquals(75.0, decode(Metric.BARO, "41 33 4B")!!, 1e-9)
+        assertNull("otro PID no se acepta", decode(Metric.MAP, "41 0C 21"))
+        assertNull(decode(Metric.MAF, "41 10 01"))
+    }
+
     @Test fun twoByteMetricWithOneByteIsNull() {
         assertNull(decode(Metric.RPM, "41 0C 1A\r"))
         assertNull(decode(Metric.ECU_VOLTAGE, "41 42 37\r"))

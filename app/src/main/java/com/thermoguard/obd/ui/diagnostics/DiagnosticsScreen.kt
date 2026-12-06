@@ -59,12 +59,24 @@ fun DiagnosticsScreen() {
         MazdaPidLabScreen(onBack = { lab = false })
         return
     }
+    var routeTest by rememberSaveable { mutableStateOf(false) }
+    if (routeTest) {
+        RouteTestScreen(onBack = { routeTest = false })
+        return
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         ScreenTitle("Diagnóstico", "Solo lectura OBD-II", trailing = if (state.simulated) ({ SimBadge() }) else null)
+
+        Card("Prueba de ruta") {
+            Note("Marcas de A/C, caja, luces y eventos con hora, prueba guiada del ventilador con A/C y captura acústica. También en la página 2 del indicador flotante.")
+            OutlinedButton(onClick = { routeTest = true }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).height(52.dp)) {
+                Text("Abrir prueba de ruta")
+            }
+        }
 
         Card("Códigos de falla (DTC)") {
             Row(verticalAlignment = Alignment.CenterVertically) {

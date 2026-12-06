@@ -19,7 +19,9 @@ object CsvExporter {
             // v8: lecturas experimentales de la PCM (sin validar) y coincidencias en el tiempo. Al final, sin reordenar.
             "fan_duty_raw_hex,fan_duty_age_ms,ac_state,ac_state_raw_hex,gen_v_pcm,gen_fc_pct,correlation_event_id," +
             // v9: trama original y antiguedad del alternador y del compresor.
-            "gen_v_raw_hex,gen_v_age_ms,gen_fc_raw_hex,gen_fc_age_ms,ac_state_age_ms"
+            "gen_v_raw_hex,gen_v_age_ms,gen_fc_raw_hex,gen_fc_age_ms,ac_state_age_ms," +
+            // v10: antiguedad del ECT, PIDs estandar, rafaga, marcas, estado manual, GPS e inclinacion.
+            "ect_age_ms,iat_c,maf_gs,map_kpa,timing_advance_deg,stft1_pct,ltft1_pct,run_time_s,ambient_c,baro_kpa,oil_c,burst_event_id,mark_type,mark_value,mark_note,ac_manual,gear_manual,lights_manual,gps_speed_kmh,gps_altitude_m,gps_slope_pct,distance_obd_km,pitch_deg"
 
     fun toCsv(samples: List<SampleEntity>, zone: ZoneId = ZoneId.systemDefault()): String =
         buildString {
@@ -73,7 +75,30 @@ object CsvExporter {
                 append(s.genVAgeMs?.toString().orEmpty()).append(',')
                 append(s.genFcRawHex?.let(::text).orEmpty()).append(',')
                 append(s.genFcAgeMs?.toString().orEmpty()).append(',')
-                append(s.acStateAgeMs?.toString().orEmpty()).append('\n')
+                append(s.acStateAgeMs?.toString().orEmpty()).append(',')
+                append(s.ectAgeMs?.toString().orEmpty()).append(',')
+                append(num(s.iatC, 0)).append(',')
+                append(num(s.mafGs, 2)).append(',')
+                append(num(s.mapKpa, 0)).append(',')
+                append(num(s.timingDeg, 1)).append(',')
+                append(num(s.stftPct, 2)).append(',')
+                append(num(s.ltftPct, 2)).append(',')
+                append(num(s.runTimeS, 0)).append(',')
+                append(num(s.ambientC, 0)).append(',')
+                append(num(s.baroKpa, 0)).append(',')
+                append(num(s.oilC, 0)).append(',')
+                append(s.burstEventId?.toString().orEmpty()).append(',')
+                append(s.markType?.let(::text).orEmpty()).append(',')
+                append(s.markValue?.let(::text).orEmpty()).append(',')
+                append(s.markNote?.let(::text).orEmpty()).append(',')
+                append(s.acManual?.let(::text).orEmpty()).append(',')
+                append(s.gearManual?.let(::text).orEmpty()).append(',')
+                append(s.lightsManual?.let(::text).orEmpty()).append(',')
+                append(num(s.gpsSpeedKmh, 1)).append(',')
+                append(num(s.gpsAltitudeM, 1)).append(',')
+                append(num(s.gpsSlopePct, 1)).append(',')
+                append(num(s.distanceObdKm, 2)).append(',')
+                append(num(s.pitchDeg, 1)).append('\n')
             }
         }
 
