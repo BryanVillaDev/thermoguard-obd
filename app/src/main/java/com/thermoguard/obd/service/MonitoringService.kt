@@ -861,7 +861,7 @@ class MonitoringService : Service() {
                 atfC = t.fresh(Metric.ATF_TEMP, now, 15_000),
                 idleTotalSec = status.secondsIdleEngineOn,
                 idleStreakSec = status.idleStreakSec,
-                distanceKm = trip.km,
+                distanceKm = null, // v10: la del GPS (la pone withRoute); la de OBD va en distanceObdKm
                 drivingContext = s.insight.context.name.takeIf { !status.isStale },
                 engineRunning = t.fresh(Metric.RPM, now)?.let { it >= 300 },
                 trend30 = s.insight.trend30.takeIf { !status.isStale },
@@ -874,6 +874,18 @@ class MonitoringService : Service() {
                     status.isStale -> "STALE"
                     else -> "GOOD"
                 },
+                ectAgeMs = status.lastValidAt?.let { now - it }?.takeIf { !status.isStale },
+                iatC = t.fresh(Metric.INTAKE_TEMP, now, SLOW_PID_MAX_AGE_MS),
+                mafGs = t.fresh(Metric.MAF, now, SLOW_PID_MAX_AGE_MS),
+                mapKpa = t.fresh(Metric.MAP, now, SLOW_PID_MAX_AGE_MS),
+                timingDeg = t.fresh(Metric.TIMING_ADVANCE, now, SLOW_PID_MAX_AGE_MS),
+                stftPct = t.fresh(Metric.STFT1, now, SLOW_PID_MAX_AGE_MS),
+                ltftPct = t.fresh(Metric.LTFT1, now, SLOW_PID_MAX_AGE_MS),
+                runTimeS = t.fresh(Metric.RUN_TIME, now, SLOW_PID_MAX_AGE_MS),
+                ambientC = t.fresh(Metric.AMBIENT_TEMP, now, SLOW_PID_MAX_AGE_MS),
+                baroKpa = t.fresh(Metric.BARO, now, SLOW_PID_MAX_AGE_MS),
+                oilC = t.fresh(Metric.OIL_TEMP, now, SLOW_PID_MAX_AGE_MS),
+                distanceObdKm = trip.km,
             ).withElectrical(electrical.row(now)).withExperimental(s.experimental, now, correlation.activeId(now))
         )
     }
@@ -1003,6 +1015,8 @@ class MonitoringService : Service() {
         /** Sin refrigerante valido durante este tiempo, la ECU entera se considera callada. */
         private const val ECU_SILENT_MS = 3000L
         private const val ENGINE_RUNNING_RPM = 300.0
+        /** PIDs secundarios a 10 s (hasta 40 s si el adaptador se satura): una fila los usa mientras no pasen de esta edad. */
+        private const val SLOW_PID_MAX_AGE_MS = 45_000L
         private val VOLTAGE_METRICS = setOf(Metric.ECU_VOLTAGE, Metric.ADAPTER_VOLTAGE)
 
         fun startReal(context: Context, address: String, name: String?) =

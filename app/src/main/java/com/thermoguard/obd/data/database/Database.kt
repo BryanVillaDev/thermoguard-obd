@@ -106,6 +106,34 @@ data class SampleEntity(
     val genFcRawHex: String? = null,
     val genFcAgeMs: Long? = null,
     val acStateAgeMs: Long? = null,
+    /**
+     * v10. Antiguedad del ECT, PIDs estandar a 10 s, rafaga vigente, marcas del usuario (una fila propia por marca,
+     * con su hora), estado manual vigente (A/C, caja, luces), GPS e inclinacion del telefono. distanceKm pasa a ser la
+     * del GPS (null sin GPS) y la de OBD queda en distanceObdKm.
+     */
+    val ectAgeMs: Long? = null,
+    val iatC: Double? = null,
+    val mafGs: Double? = null,
+    val mapKpa: Double? = null,
+    val timingDeg: Double? = null,
+    val stftPct: Double? = null,
+    val ltftPct: Double? = null,
+    val runTimeS: Double? = null,
+    val ambientC: Double? = null,
+    val baroKpa: Double? = null,
+    val oilC: Double? = null,
+    val burstEventId: Long? = null,
+    val markType: String? = null,
+    val markValue: String? = null,
+    val markNote: String? = null,
+    val acManual: String? = null,
+    val gearManual: String? = null,
+    val lightsManual: String? = null,
+    val gpsSpeedKmh: Double? = null,
+    val gpsAltitudeM: Double? = null,
+    val gpsSlopePct: Double? = null,
+    val distanceObdKm: Double? = null,
+    val pitchDeg: Double? = null,
 )
 
 @Entity(
@@ -237,7 +265,7 @@ data class ContextSummary(val context: String, val samples: Int, val avgC: Doubl
 
 @Database(
     entities = [SessionEntity::class, SampleEntity::class, EventEntity::class, ThermalEventEntity::class, ThermalObservationEntity::class, ElectricalEventEntity::class],
-    version = 9, exportSchema = true,
+    version = 10, exportSchema = true,
 )
 abstract class ThermoGuardDatabase : RoomDatabase() {
     abstract fun sessions(): SessionDao
@@ -247,7 +275,7 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
 
         fun get(context: Context): ThermoGuardDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ThermoGuardDatabase::class.java, "thermoguard.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .addCallback(closeOrphans)
                 .build().also { instance = it }
         }
@@ -292,6 +320,15 @@ abstract class ThermoGuardDatabase : RoomDatabase() {
 
         /** Columnas de v9: trama y antiguedad de GEN_V, GEN_FC y AC_STATE. Solo agrega. */
         val V9_SAMPLE_COLUMNS = listOf("genVRawHex TEXT", "genVAgeMs INTEGER", "genFcRawHex TEXT", "genFcAgeMs INTEGER", "acStateAgeMs INTEGER")
+
+        /** Columnas de v10 (ver SampleEntity). Solo agrega: el historial queda intacto, con null. */
+        val V10_SAMPLE_COLUMNS = listOf("ectAgeMs INTEGER", "iatC REAL", "mafGs REAL", "mapKpa REAL", "timingDeg REAL", "stftPct REAL", "ltftPct REAL", "runTimeS REAL", "ambientC REAL", "baroKpa REAL", "oilC REAL", "burstEventId INTEGER", "markType TEXT", "markValue TEXT", "markNote TEXT", "acManual TEXT", "gearManual TEXT", "lightsManual TEXT", "gpsSpeedKmh REAL", "gpsAltitudeM REAL", "gpsSlopePct REAL", "distanceObdKm REAL", "pitchDeg REAL")
+
+        val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                V10_SAMPLE_COLUMNS.forEach { db.execSQL("ALTER TABLE samples ADD COLUMN $it") }
+            }
+        }
 
         val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {

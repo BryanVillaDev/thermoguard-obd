@@ -38,7 +38,10 @@ class CsvExporterTest {
                 "voltage_atrv_raw,voltage_atrv_v,voltage_atrv_timestamp,voltage_ecu_v,voltage_ecu_timestamp,voltage_delta_v," +
                 "voltage_source,voltage_age_ms,voltage_sample_id,electrical_event_id," +
                 "fan_duty_raw_hex,fan_duty_age_ms,ac_state,ac_state_raw_hex,gen_v_pcm,gen_fc_pct,correlation_event_id," +
-                "gen_v_raw_hex,gen_v_age_ms,gen_fc_raw_hex,gen_fc_age_ms,ac_state_age_ms",
+                "gen_v_raw_hex,gen_v_age_ms,gen_fc_raw_hex,gen_fc_age_ms,ac_state_age_ms," +
+                "ect_age_ms,iat_c,maf_gs,map_kpa,timing_advance_deg,stft1_pct,ltft1_pct,run_time_s,ambient_c,baro_kpa,oil_c," +
+                "burst_event_id,mark_type,mark_value,mark_note,ac_manual,gear_manual,lights_manual," +
+                "gps_speed_kmh,gps_altitude_m,gps_slope_pct,distance_obd_km,pitch_deg",
             first,
         )
     }
@@ -48,7 +51,7 @@ class CsvExporterTest {
         Locale.setDefault(Locale.forLanguageTag("es-CO")) // usa coma decimal; el CSV no debe
         try {
             val row = CsvExporter.toCsv(listOf(sample(null, 812.0)), ZoneOffset.ofHours(-5)).lines()[1]
-            assertEquals("1969-12-31T19:00:00-05:00,,812,,35.3,14.10,0.50,NORMAL,OK,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,", row)
+            assertEquals("1969-12-31T19:00:00-05:00,,812,,35.3,14.10,0.50,NORMAL,OK,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,", row)
         } finally {
             Locale.setDefault(previous)
         }
@@ -58,7 +61,7 @@ class CsvExporterTest {
         val row = CsvExporter.toCsv(listOf(sample(98.5, null)), ZoneOffset.UTC).lines()[1].split(',')
         assertEquals("98.5", row[1])
         assertEquals("", row[2])
-        assertEquals(47, row.size)
+        assertEquals(70, row.size)
     }
 
     @Test fun electricalColumnsKeepEachSourceApart() {
