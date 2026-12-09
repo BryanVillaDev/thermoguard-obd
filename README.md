@@ -2,9 +2,28 @@
 
 Monitor de temperatura del refrigerante para Android, nativo (Kotlin + Jetpack Compose), que lee un adaptador **ELM327 Bluetooth** y avisa de comportamientos térmicos anormales antes de que aparezca el testigo del tablero.
 
-Nació para un **Mazda 3 2013 (BL, MZR 2.0, automático)** que se sobrecalentó detenido en un trancón, con sospecha de falla intermitente del electroventilador o de su módulo. Sirve para cualquier vehículo con OBD-II.
+Nació para un **Mazda 3 2013 (BL, MZR 2.0, automático)** que se sobrecalentó detenido en un trancón, que el concesionario no logró reproducir. Con los datos de la app se vio que la PCM ordena el electroventilador y, a veces, a más de 100 °C el ventilador no arranca aunque la orden siga activa; otras veces sí funciona. Es una falla intermitente entre la orden de la PCM y el ventilador, observada por el autor y todavía sin pieza identificada. Sirve para cualquier vehículo con OBD-II.
 
 > **Aviso importante.** ThermoGuard es una herramienta de monitorización complementaria. **No certifica que el vehículo sea seguro para conducir**, no reemplaza los indicadores del vehículo ni el diagnóstico de un mecánico. Los umbrales son preventivos y configurables, **no son especificaciones oficiales del fabricante**. La app es **estrictamente de lectura**: no borra códigos, no ejecuta actuadores y no modifica la ECU.
+
+## Pruébalo
+
+**Estado: experimental.** Es un proyecto personal construido con ayuda de IA para investigar una falla real. Funciona en el carro del autor, pero cada vehículo y cada adaptador responden distinto.
+
+Necesitas:
+- un teléfono Android 8 o superior;
+- un adaptador **ELM327 Bluetooth Classic** (los BLE no sirven);
+- un carro con OBD-II (gasolina, en general de 2008 en adelante).
+
+Pasos: instala el APK (ver [Instalación](#instalación)), empareja el adaptador ([Emparejar el ELM327](#emparejar-el-elm327)) y pulsa **Conectar**. Si no tienes adaptador, el **simulador** de Diagnóstico muestra la app completa sin carro.
+
+**Seguridad, antes que nada:**
+- No manipules la app mientras conduces: el flotante y las alertas existen para eso. Las marcas de la prueba de ruta las pone el copiloto.
+- No abras el radiador ni metas las manos en el vano del motor con el carro encendido o caliente.
+- Si el tablero marca temperatura alta, detente y apaga el motor. La app no reemplaza ese testigo ni a un mecánico.
+- No provoques un sobrecalentamiento para probar nada. La prueba guiada se aborta sola a 100 °C.
+
+**Cómo ayudar.** Abre un [issue](https://github.com/BryanVillaDev/thermoguard-obd/issues) con marca, modelo, año y motor del carro, el adaptador que usaste, qué funcionó y qué no, y si quieres el CSV del viaje. El CSV no lleva el VIN; revisa igual que no tenga nada que no quieras compartir. Los DID de fabricante que respondan en tu carro (Mazda PID Lab) son la evidencia más útil.
 
 ## Qué hace
 
@@ -151,7 +170,7 @@ No es posible conocer por OBD-II genérico las RPM reales del electroventilador,
 
 ## Instalación
 
-1. Descarga `app-debug.apk` desde la pestaña **Actions** del repositorio (artefacto `thermoguard-obd-debug-apk`) o compílalo (abajo).
+1. Descarga el APK de la última versión en [Releases](https://github.com/BryanVillaDev/thermoguard-obd/releases) o compílalo (abajo). Es un APK de depuración, sin firma de tienda: Android te va a advertir al instalarlo.
 2. En el teléfono permite "Instalar apps desconocidas" para el navegador o el gestor de archivos que uses.
 3. Abre el APK e instala.
 
@@ -188,6 +207,8 @@ Solo se admiten adaptadores **Bluetooth Classic (SPP)**. Los adaptadores BLE (Bl
 | `SYSTEM_ALERT_WINDOW` | Overlay flotante sobre otras apps. Si se revoca, la monitorización sigue por servicio y notificaciones. |
 | `WAKE_LOCK` | Mantener el sondeo con la pantalla apagada mientras se monitoriza; se libera al detener. |
 | `VIBRATE` | Vibración de alertas. |
+| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `FOREGROUND_SERVICE_LOCATION` | Solo en la prueba de ruta y solo si lo activas: velocidad, altitud y pendiente por GPS en el CSV. La ubicación no sale del teléfono salvo que compartas el CSV. |
+| `RECORD_AUDIO`, `FOREGROUND_SERVICE_MICROPHONE` | Solo al pedir una nota de voz o una captura acústica del ventilador (10 s). No se guarda audio: solo el texto dictado o el espectro. |
 
 ## Batería en Samsung (importante)
 
@@ -224,6 +245,16 @@ Un corte de Bluetooth de más de 5 minutos con el carro andando también cierra 
 - **Ajustes**: umbrales, sonido, vibración, voz, botones de prueba, pantalla encendida e instrucciones de batería.
 - **CSV**: en Historial, abre un viaje y usa "Compartir CSV" o "Guardar CSV". Columnas: `timestamp, coolant_temp_c, rpm, speed_kmh, engine_load_pct, voltage_v, thermal_trend_c_min, thermal_state, data_quality, atf_temp_c, idle_total_s, idle_streak_s, distance_km, voltage_flag` (vacío = sin dato).
 
+## Prueba de ruta (experimental)
+
+En Diagnóstico, "Prueba de ruta", y en la página 2 del flotante (desliza a la izquierda). Sirve para dejar en el CSV lo que el OBD no ve:
+- **Marcas** de estado (A/C, marcha, luces) y de evento (ventilador girando o quieto, testigo de temperatura, A/C sin enfriar, olor o vapor, pare en tráfico, subida fuerte, nota de voz), con deshacer de 30 s.
+- **Ráfaga**: ante una transición (ventilador, A/C, salto de temperatura) sube el ritmo de muestreo unos segundos y guarda `burst_<n>.csv` con los 10 s previos. El refrigerante nunca pasa más de 3 s sin leerse.
+- **Prueba guiada del ventilador con A/C**: con el carro detenido en P, compara el calentamiento sin y con A/C y da un veredicto con su evidencia (`guided_<hora>.txt`). Se aborta a 100 °C.
+- **Firma acústica** del ventilador con el micrófono, **GPS e inclinación** del teléfono y **fotos de DTC** (modos 03, 07 y 0A, y freeze frame) al inicio y al final.
+
+Los archivos de la ruta se comparten junto con el CSV desde el Historial. Esta sección todavía no se ha probado en un carro.
+
 ## Arquitectura
 
 Un solo módulo, MVVM con repositorios, sin Hilt.
@@ -248,8 +279,13 @@ El servicio es el dueño de la conexión, el sondeo, el motor térmico, las aler
 
 ## Estado de las pruebas
 
-Las pruebas unitarias cubren el parsing ELM327, la decodificación de PIDs, los bitmaps de PIDs soportados, la tendencia, los estados térmicos, la histéresis, la escalada de alertas, los datos obsoletos, el backoff de reconexión y la priorización del sondeo. El flujo completo se probó con el simulador en un emulador Android 15: arranque del servicio, panel, alerta crítica con la app minimizada, reconocimiento de alarma, desconexión y reconexión automática, datos desactualizados (indicador en gris y alerta de pérdida a los 10 s), overlay sobre otras apps, historial y exportación CSV. **La conexión con un ELM327 y un vehículo real no ha sido verificada todavía**, ni el sonido en un teléfono físico: repórtalo en un issue si lo pruebas.
+Las pruebas unitarias cubren el parsing ELM327, la decodificación de PIDs, los bitmaps de PIDs soportados, la tendencia, los estados térmicos, la histéresis, la escalada de alertas, los datos obsoletos, el backoff de reconexión y la priorización del sondeo. El flujo completo se probó con el simulador en un emulador Android 15: arranque del servicio, panel, alerta crítica con la app minimizada, reconocimiento de alarma, desconexión y reconexión automática, datos desactualizados (indicador en gris y alerta de pérdida a los 10 s), overlay sobre otras apps, historial y exportación CSV. El monitoreo de temperatura, voltaje y los DID 03B9 y 099B se han usado en viajes reales con el Mazda 3 BL 2013 y un ELM327 v2.1 clon. La prueba de ruta, la ráfaga, la prueba guiada y los sensores del teléfono solo se han probado con el simulador y con tramas grabadas. Con otros carros y adaptadores no hay pruebas: repórtalo en un issue si lo pruebas.
+
+## Créditos
+
+- [OBDb](https://github.com/OBDb), en particular [OBDb/Mazda-3](https://github.com/OBDb/Mazda-3): los identificadores y fórmulas de fabricante del Mazda PID Lab, el electroventilador y el A/C salen de su base, con licencia [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Cada candidato enlaza a su línea de origen en `MazdaLabCatalog`.
+- Construido con ayuda de [Claude Code](https://claude.com/claude-code).
 
 ## Licencia
 
-MIT. Ver [LICENSE](LICENSE).
+El código es MIT. Ver [LICENSE](LICENSE). Los datos tomados de OBDb (catálogo de DID y fórmulas en `core/obd/lab` y `ManufacturerPids.kt`) siguen bajo CC BY-SA 4.0: si los reutilizas, da crédito a OBDb y compártelos con la misma licencia.

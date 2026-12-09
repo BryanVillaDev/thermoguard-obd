@@ -13,8 +13,18 @@ enum class Metric(
     SPEED(0x0D, "Velocidad", "km/h", 1500),
     ENGINE_LOAD(0x04, "Carga motor", "%", 2000),
     ECU_VOLTAGE(0x42, "Voltaje ECU", "V", 2500),
-    INTAKE_TEMP(0x0F, "Temp. admision", "°C", 8000),
-    OIL_TEMP(0x5C, "Temp. aceite", "°C", 8000),
+    INTAKE_TEMP(0x0F, "Temp. admision", "°C", 10_000),
+    OIL_TEMP(0x5C, "Temp. aceite", "°C", 10_000),
+
+    // Secundarios cada 10 s (no le roban tasa al refrigerante). 0146 y 0133 solo si el bitmap los declara.
+    MAF(0x10, "Flujo de aire (MAF)", "g/s", 10_000),
+    MAP(0x0B, "Presión admisión (MAP)", "kPa", 10_000),
+    TIMING_ADVANCE(0x0E, "Avance de encendido", "°", 10_000),
+    STFT1(0x06, "Ajuste corto combustible B1", "%", 10_000),
+    LTFT1(0x07, "Ajuste largo combustible B1", "%", 10_000),
+    RUN_TIME(0x1F, "Tiempo desde arranque", "s", 10_000),
+    AMBIENT_TEMP(0x46, "Temp. ambiente", "°C", 10_000),
+    BARO(0x33, "Presión barométrica", "kPa", 10_000),
 
     /** Km desde que se borraron los codigos (contador de la ECU, entero): acota los km del viaje. */
     DISTANCE_SINCE_CLEAR(0x31, "Distancia (contador ECU)", "km", 30_000),
@@ -79,7 +89,12 @@ object PidDecoder {
     fun decode(metric: Metric, d: IntArray): Double? {
         fun need(n: Int) = d.size >= n
         return when (metric) {
-            Metric.COOLANT, Metric.INTAKE_TEMP, Metric.OIL_TEMP -> if (need(1)) d[0] - 40.0 else null
+            Metric.COOLANT, Metric.INTAKE_TEMP, Metric.OIL_TEMP, Metric.AMBIENT_TEMP -> if (need(1)) d[0] - 40.0 else null
+            Metric.MAF -> if (need(2)) (256.0 * d[0] + d[1]) / 100.0 else null
+            Metric.MAP, Metric.BARO -> if (need(1)) d[0].toDouble() else null
+            Metric.TIMING_ADVANCE -> if (need(1)) d[0] / 2.0 - 64.0 else null
+            Metric.STFT1, Metric.LTFT1 -> if (need(1)) d[0] * 100.0 / 128.0 - 100.0 else null
+            Metric.RUN_TIME -> if (need(2)) 256.0 * d[0] + d[1] else null
             Metric.RPM -> if (need(2)) (256.0 * d[0] + d[1]) / 4.0 else null
             Metric.SPEED -> if (need(1)) d[0].toDouble() else null
             Metric.ENGINE_LOAD -> if (need(1)) d[0] * 100.0 / 255.0 else null

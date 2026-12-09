@@ -237,6 +237,9 @@ class Elm327Client(
             return c in setOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATH1", "ATSP0", "ATRV", "ATDP", "ATDPN", "ATI",
                 "ATSH7DF", "ATSH7E0", "ATSH7E1", Metric.ATF_DID_COMMAND, "0904", "0906", "090A") ||
                 c in MazdaLabCatalog.commands ||
+                // Ruta: PIDs estandar, bitmaps, 0101, DTC 03/07/0A y freeze frame (lista auditada en StandardPids), y el
+                // temporizado adaptativo del adaptador (ATAT1 normal, ATAT2 agresivo) para la rafaga.
+                c in StandardPids.AUTHORIZED_COMMANDS || c == "ATAT1" || c == "ATAT2" ||
                 (c.startsWith("01") && c.length == 4) || c == "03" || c == "07"
         }
     }

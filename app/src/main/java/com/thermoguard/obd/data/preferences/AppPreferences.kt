@@ -182,6 +182,19 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setFanPeaks(peaks: List<Double>) = context.dataStore.edit { it[fanPeaksKey] = peaks.joinToString(",") }
 
+    // --- Prueba de ruta: calibracion de la inclinacion, aspas del ventilador y pagina del hub ---
+    private val pitchCalibrationKey = stringPreferencesKey("pitch_calibration")
+    private val fanBladesKey = intPreferencesKey("fan_blades")
+    private val hubPageKey = intPreferencesKey("hub_page")
+
+    suspend fun pitchCalibration(): String? = context.dataStore.data.first()[pitchCalibrationKey]
+    suspend fun setPitchCalibration(text: String) = context.dataStore.edit { it[pitchCalibrationKey] = text }
+    /** 0 = sin configurar: la firma acustica se muestra solo en Hz. */
+    suspend fun fanBlades(): Int = context.dataStore.data.first()[fanBladesKey] ?: 0
+    suspend fun setFanBlades(n: Int) = context.dataStore.edit { it[fanBladesKey] = n.coerceIn(0, 20) }
+    suspend fun hubPage(): Int = context.dataStore.data.first()[hubPageKey] ?: 0
+    suspend fun setHubPage(p: Int) = context.dataStore.edit { it[hubPageKey] = p }
+
     // --- DIDs experimentales que respondieron, por calibracion de la PCM (ExperimentalMemory) ---
     private val experimentalDidsKey = stringPreferencesKey("experimental_dids_by_calid")
 

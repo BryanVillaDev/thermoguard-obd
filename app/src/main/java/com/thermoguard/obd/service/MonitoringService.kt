@@ -51,6 +51,36 @@ import com.thermoguard.obd.core.telemetry.DataQuality
 import com.thermoguard.obd.core.telemetry.PollingScheduler
 import com.thermoguard.obd.core.telemetry.TripDistance
 import com.thermoguard.obd.core.telemetry.VehicleOffDetector
+import com.thermoguard.obd.core.telemetry.ArrivalDetector
+import com.thermoguard.obd.core.route.Mark
+import com.thermoguard.obd.core.route.MarkSource
+import com.thermoguard.obd.core.route.MarkType
+import com.thermoguard.obd.core.route.RouteMarks
+import com.thermoguard.obd.core.burst.BurstCsv
+import com.thermoguard.obd.core.burst.BurstPlan
+import com.thermoguard.obd.core.burst.BurstRateMeter
+import com.thermoguard.obd.core.burst.BurstSample
+import com.thermoguard.obd.core.burst.BurstStatsCalc
+import com.thermoguard.obd.core.burst.TransitionDetector
+import com.thermoguard.obd.core.burst.TransitionEvent
+import com.thermoguard.obd.core.guided.FanTestPhase
+import com.thermoguard.obd.core.guided.GuidedFanTest
+import com.thermoguard.obd.core.acoustic.AcousticSpectrum
+import com.thermoguard.obd.core.acoustic.FanAcoustics
+import com.thermoguard.obd.core.thermal.FanTestInput
+import com.thermoguard.obd.core.thermal.FanVerdictEngine
+import com.thermoguard.obd.core.thermal.StationarySample
+import com.thermoguard.obd.core.thermal.StationarySlope
+import com.thermoguard.obd.core.obd.DtcReader
+import com.thermoguard.obd.core.obd.FreezeFrame
+import com.thermoguard.obd.core.obd.MilStatus
+import com.thermoguard.obd.data.repository.AcousticInfo
+import com.thermoguard.obd.data.repository.BurstInfo
+import com.thermoguard.obd.data.repository.GuidedInfo
+import com.thermoguard.obd.data.repository.withSensors
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import com.thermoguard.obd.core.telemetry.Sample
 import com.thermoguard.obd.core.telemetry.TelemetrySnapshot
 import com.thermoguard.obd.core.thermal.DrivingContext
@@ -79,6 +109,7 @@ import com.thermoguard.obd.data.repository.SessionRecorder
 import com.thermoguard.obd.data.repository.toEntity
 import com.thermoguard.obd.data.repository.withElectrical
 import com.thermoguard.obd.data.repository.withExperimental
+import com.thermoguard.obd.data.repository.withRoute
 import com.thermoguard.obd.overlay.FloatingTemperatureOverlay
 import com.thermoguard.obd.simulation.MockObdTransport
 import com.thermoguard.obd.simulation.SimScenario
@@ -115,6 +146,7 @@ class MonitoringService : Service() {
     private lateinit var prefs: AppPreferences
     private lateinit var notifier: AlertNotifier
     private lateinit var overlay: FloatingTemperatureOverlay
+    private lateinit var voice: VoiceNote
     private var settings = AppSettings()
 
     private val engine = ThermalAnalysisEngine()
@@ -129,6 +161,7 @@ class MonitoringService : Service() {
     private var trip = TripDistance()
     /** Solo en sesiones reales: el simulador no se apaga solo. */
     private var offDetector: VehicleOffDetector? = null
+    private var arrival = ArrivalDetector()
     /** 0142 y ATRV por separado, su comparacion y los eventos electricos de la sesion. */
     private var electrical = ElectricalMonitoringEngine()
     private var recorder: SessionRecorder? = null
@@ -153,6 +186,34 @@ class MonitoringService : Service() {
     private var lastReason = AlertReason.NONE
     private var lastNotificationKey = ""
     private var lastSampleAt = 0L
+    private var nextMarkId = 1L
+    /** Cambio de A/C marcado: el sondeo lee ya el 22099B completo y entonces graba la fila de la marca. */
+    private var acMarkPending: Mark? = null
+
+    // --- Rafaga (punto 3) ---
+    private var transitions = TransitionDetector()
+    private class ActiveBurst(val event: TransitionEvent, val plan: BurstPlan, val samples: MutableList<BurstSample>, val meter: BurstRateMeter, val atat: String?)
+    private var activeBurst: ActiveBurst? = null
+    private var burstRequested: TransitionEvent? = null
+    /** Ultimos 10 s de lecturas de los comandos de la rafaga en el sondeo normal: dan los 5 s previos al evento. */
+    private val burstHistory = ArrayDeque<BurstSample>()
+    private var lastEctOkAt: Long? = null
+
+    // --- Prueba guiada (punto 4) y acustica (punto 5) ---
+    private var guided: GuidedFanTest? = null
+    private var guidedRec = GuidedRecord()
+    private var acousticBaseline: AcousticSpectrum? = null
+    private var acousticJob: Job? = null
+    private var alarmTone: android.media.ToneGenerator? = null
+
+    // --- Sensores del telefono (punto 7) y fotos de DTC al inicio y al final (punto 6) ---
+    private var sensors: PhoneSensors? = null
+    private val diagQueue = ArrayDeque<String>()
+    private val diagResults = mutableListOf<Pair<String, ElmResponse>>()
+    private var diagLabel = ""
+    private var diagDone: CompletableDeferred<Unit>? = null
+    private var startSnapshotTaken = false
+    private var fileSeq = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -161,7 +222,8 @@ class MonitoringService : Service() {
         prefs = AppPreferences(this)
         Notifications.createChannels(this)
         notifier = AlertNotifier(this)
-        overlay = FloatingTemperatureOverlay(this, prefs, scope)
+        overlay = FloatingTemperatureOverlay(this, prefs, scope) { a -> onHubAction(a) }
+        voice = VoiceNote(this)
         prefs.settings.onEach { s ->
             settings = s
             engine.config = s.thermal
@@ -201,15 +263,109 @@ class MonitoringService : Service() {
             }
             ACTION_SYNC_OVERLAY -> scope.launch { syncOverlay() }
             ACTION_RETRY_EXPERIMENTAL -> scope.launch { experimentalRetryRequested = true }
+            ACTION_KEEP_RECORDING -> scope.launch {
+                if (!MonitorRepository.state.value.extendedRecording) event("KEEP_RECORDING", "El usuario pidió seguir grabando tras la llegada")
+                // Cuenta desde ahora: al menos 5 min aunque el motor ya este apagado.
+                offDetector?.onEngineData(System.currentTimeMillis())
+                MonitorRepository.update { it.copy(arrivalOffer = false, extendedRecording = true) }
+            }
+            ACTION_DISMISS_ARRIVAL -> scope.launch { MonitorRepository.update { it.copy(arrivalOffer = false) } }
+            ACTION_MARK -> {
+                val type = intent.getStringExtra(EXTRA_MARK_TYPE)?.let { t -> MarkType.entries.find { it.csv == t } }
+                if (type != null) mark(type, intent.getStringExtra(EXTRA_MARK_VALUE), intent.getStringExtra(EXTRA_MARK_NOTE), MarkSource.SCREEN)
+            }
+            ACTION_UNDO_MARK -> undoMark()
+            ACTION_GUIDED_START -> scope.launch { startGuided() }
+            ACTION_GUIDED_AC_ON -> scope.launch {
+                val g = guided ?: return@launch
+                if (g.phase != FanTestPhase.WAITING_AC_ON) return@launch
+                g.onUserConfirmedAcOn(System.currentTimeMillis())
+                guidedRec = guidedRec.copy(acOnAt = System.currentTimeMillis(), ectStartC = engine.status.currentC.takeIf { !engine.status.isStale })
+                // El cambio de A/C es una marca mas: guarda el 22099B completo y dispara la rafaga.
+                mark(MarkType.AC, RouteMarks.ON, "prueba guiada", MarkSource.SCREEN)
+                publishGuided()
+            }
+            ACTION_GUIDED_CANCEL -> scope.launch { guided?.cancel(); stopAlarm(); publishGuided(); event("GUIDED_TEST", "Prueba guiada cancelada por el usuario") }
+            ACTION_ACOUSTIC_CAPTURE -> scope.launch { captureAcoustic(manual = true) }
+            ACTION_CALIBRATE_PITCH -> scope.launch {
+                val ok = sensors?.calibrateLevel() == true
+                event("PITCH_CALIBRATION", if (ok) "Inclinación calibrada a cero (carro en plano)" else "Sin lectura del acelerómetro para calibrar")
+            }
             else -> if (!MonitorRepository.state.value.running) { stopSelf(); return START_NOT_STICKY }
         }
         return START_NOT_STICKY
     }
 
+    /**
+     * Unica entrada de las marcas (hub y pantalla). Corre en el scope del servicio: el estado vive aqui, no en la
+     * pantalla. Una marca de A/C pide leer ya el 22099B completo; su fila se graba con esa trama.
+     */
+    fun mark(type: MarkType, value: String?, note: String?, source: MarkSource) {
+        scope.launch {
+            if (!MonitorRepository.state.value.running) return@launch
+            val now = System.currentTimeMillis()
+            val (route, m) = runCatching { RouteMarks.mark(MonitorRepository.state.value.route, nextMarkId++, now, type, value, note, source) }
+                .getOrElse { return@launch }
+            MonitorRepository.update { it.copy(route = route) }
+            event("MARK", "${source.name}: ${m.text}")
+            if (type == MarkType.AC && client != null) acMarkPending = m else recordSample(now, m)
+        }
+    }
+
+    /** Pagina 2 del hub: vibracion corta y aviso de 1 s con lo que se marco. Sin dialogos ni teclado. */
+    private fun onHubAction(a: com.thermoguard.obd.overlay.HubAction) {
+        val route = MonitorRepository.state.value.route
+        if (!MonitorRepository.state.value.running) { overlay.flash("Sin monitoreo"); return }
+        buzz()
+        when (a) {
+            com.thermoguard.obd.overlay.HubAction.AC -> RouteMarks.toggled(route, MarkType.AC).let { mark(MarkType.AC, it, null, MarkSource.HUB); overlay.flash("A/C $it") }
+            com.thermoguard.obd.overlay.HubAction.GEAR -> RouteMarks.nextHubGear(route).let { mark(MarkType.GEAR, it, null, MarkSource.HUB); overlay.flash("Caja $it") }
+            com.thermoguard.obd.overlay.HubAction.FAN_SPINNING -> { mark(MarkType.FAN_SPINNING, null, null, MarkSource.HUB); overlay.flash("Ventilador gira") }
+            com.thermoguard.obd.overlay.HubAction.FAN_STILL -> { mark(MarkType.FAN_STILL, null, null, MarkSource.HUB); overlay.flash("Ventilador quieto") }
+            com.thermoguard.obd.overlay.HubAction.TEMP_LIGHT -> { mark(MarkType.TEMP_LIGHT, null, null, MarkSource.HUB); overlay.flash("Testigo") }
+            com.thermoguard.obd.overlay.HubAction.VOICE_NOTE -> {
+                overlay.flash("Escuchando…")
+                voice.listen { text ->
+                    mark(MarkType.NOTE, null, text ?: "(dictado sin texto: sin permiso de micrófono o no se entendió)", MarkSource.HUB)
+                    overlay.flash(if (text != null) "Nota guardada" else "Nota sin texto")
+                }
+            }
+        }
+    }
+
+    private fun buzz() {
+        runCatching {
+            val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) getSystemService(android.os.VibratorManager::class.java).defaultVibrator
+            else @Suppress("DEPRECATION") getSystemService(android.os.Vibrator::class.java)
+            v.vibrate(android.os.VibrationEffect.createOneShot(40, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    }
+
+    private fun undoMark() {
+        scope.launch {
+            val s = MonitorRepository.state.value
+            val (route, m) = RouteMarks.undo(s.route, System.currentTimeMillis())
+            if (m == null) return@launch
+            MonitorRepository.update { it.copy(route = route) }
+            if (acMarkPending?.id == m.id) acMarkPending = null
+            s.sessionId?.let { recorder?.undoMark(it, m.at, m.type.csv) }
+            event("MARK_UNDO", "Deshecha: ${m.text}")
+        }
+    }
+
     private fun goForeground() {
         val n = Notifications.ongoing(this, MonitorRepository.state.value)
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-        ServiceCompat.startForeground(this, Notifications.ONGOING_ID, n, type)
+        val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        // Ubicacion y microfono solo se pueden pedir con la app al frente (Android 14): se suman al volver a ella
+        // (syncOverlay) y se conservan despues. Si el sistema los rechaza, sigue con el tipo base.
+        var type = base
+        if (MonitorRepository.state.value.appVisible && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            if (AcousticCapture.granted(this)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        runCatching { ServiceCompat.startForeground(this, Notifications.ONGOING_ID, n, type) }
+            .onFailure { ServiceCompat.startForeground(this, Notifications.ONGOING_ID, n, base) }
     }
 
     private sealed interface Source {
@@ -224,6 +380,23 @@ class MonitoringService : Service() {
             engine.config = settings.thermal
             engine.reset()
             trip = TripDistance()
+            arrival = ArrivalDetector()
+            acMarkPending = null
+            nextMarkId = 1
+            transitions = TransitionDetector()
+            activeBurst = null
+            burstRequested = null
+            burstHistory.clear()
+            lastEctOkAt = null
+            guided = null
+            guidedRec = GuidedRecord()
+            acousticBaseline = null
+            diagQueue.clear()
+            startSnapshotTaken = false
+            fileSeq = 0
+            sensors?.stop()
+            sensors = PhoneSensors(this@MonitoringService) { cal -> scope.launch { prefs.setPitchCalibration(cal) } }
+                .also { s -> prefs.pitchCalibration().let(s::start) }
             electrical = ElectricalMonitoringEngine()
             fanSession = FanSession()
             correlation = CorrelationDetector()
@@ -317,6 +490,11 @@ class MonitoringService : Service() {
                 val atfHeader = c.probeAtf()
                 MonitorRepository.update { it.copy(supportedPids = supported, atfHeader = atfHeader) }
                 probeExperimental(c)
+                if (!startSnapshotTaken) {
+                    startSnapshotTaken = true
+                    event("SUPPORTED_PIDS", "Bitmaps 0100/0120/0140/0160: " + supported.sorted().joinToString(" ") { "%02X".format(it) })
+                    queueDiag("INICIO")
+                }
                 setPhase(ConnectionPhase.ECU_ONLINE, "")
                 pollLoop(c, supported, atfHeader)
             } catch (e: BluetoothOffException) {
@@ -382,8 +560,24 @@ class MonitoringService : Service() {
         while (coroutineContext.isActive) {
             if (dtcRequested) { dtcRequested = false; readDtc(c) }
             if (experimentalRetryRequested) { experimentalRetryRequested = false; probeExperimental(c, retry = true) }
+            acMarkPending?.let { mk ->
+                acMarkPending = null
+                // Payload completo de 22099B en el momento del cambio, para decodificar el estado del A/C con las marcas.
+                if (c.is11BitCan) onExperimental(Metric.AC_STATE, c.readDid(LabEcu.PCM.requestHeader, Metric.AC_STATE.command, 1500),
+                    System.currentTimeMillis(), polled = false)
+                recordSample(mk.at, mk)
+                onAcMarked(mk)
+            }
+            burstRequested?.let { ev -> burstRequested = null; startBurst(c, ev) }
+            if (endOrStartDiagPending()) diagStep(c)
             val now = System.currentTimeMillis()
-            val m = scheduler.next(now, c.avgLatencyMs)
+            val burst = activeBurst
+            val m = if (burst != null) {
+                // Durante la rafaga manda el plan (solo sus comandos y ECT cada <= 2 s); el planificador se pausa.
+                val cmd = burst.plan.next(now, lastEctOkAt)
+                if (cmd == null) { finishBurst(c, burst); continue }
+                BURST_METRICS.getValue(cmd)
+            } else scheduler.next(now, c.avgLatencyMs)
             if (m == null) { delay(scheduler.msUntilNext(now, c.avgLatencyMs).coerceAtLeast(20)); continue }
             scheduler.markPolled(m, now)
             val r = when {
@@ -410,8 +604,22 @@ class MonitoringService : Service() {
             if (m in VOLTAGE_METRICS) onVoltage(m, r, raw, v, ts, snapshot)
             if (m.experimentalDid != null) onExperimental(m, r, ts, polled = true, ecuAlive = snapshot.fresh(Metric.COOLANT, ts, ECU_SILENT_MS) != null)
             snapshot = snapshot.with(Sample(m, v, ts, quality, availability))
+            if (m in BURST_COMMANDS) {
+                val hex = ((r as? ElmResponse.Ok)?.lines?.joinToString(" ") ?: (r as ElmResponse.Error).error.name)
+                val bs = BurstSample(ts, BURST_COMMANDS.getValue(m), v, hex, 0)
+                burstHistory.addLast(bs)
+                while (burstHistory.isNotEmpty() && ts - burstHistory.first().atMs > 10_000) burstHistory.removeFirst()
+                activeBurst?.let { b -> b.samples += bs; b.meter.onResponse(bs.command, ts); publishBurst(b, active = true) }
+            }
             when (m) {
                 Metric.COOLANT -> {
+                    if (v != null) lastEctOkAt = ts
+                    guided?.let { g ->
+                        g.onSample(ts, v, snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts))
+                        if (g.phase.active) guidedRec.samples += StationarySample(ts, v, snapshot.fresh(Metric.SPEED, ts),
+                            snapshot.fresh(Metric.INTAKE_TEMP, ts, SLOW_PID_MAX_AGE_MS), MonitorRepository.state.value.experimental.fanPct)
+                        checkGuided()
+                    }
                     engine.onCoolant(v, ts)
                     onThermalSample(VehicleInput(ts, v, snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts), snapshot.fresh(Metric.ENGINE_LOAD, ts)))
                     if (v != null && Metric.RPM.pid !in supported) offDetector?.onEngineData(ts)
@@ -430,6 +638,8 @@ class MonitoringService : Service() {
                             }
                         }
                         lastCoolantOk = ts
+                        // Grabacion extendida: con contacto puesto (la ECU contesta) cuenta como vivo aunque las RPM sean 0.
+                        if (MonitorRepository.state.value.extendedRecording) offDetector?.onEngineData(ts)
                     } else if (!ecuSilent && ts - lastCoolantOk > ECU_SILENT_MS) {
                         ecuSilent = true
                         fanSession.onGap()
@@ -437,7 +647,17 @@ class MonitoringService : Service() {
                 }
                 Metric.SPEED, Metric.RPM -> {
                     engine.onVehicleContext(snapshot.fresh(Metric.SPEED, ts), snapshot.fresh(Metric.RPM, ts), ts)
-                    if (m == Metric.SPEED) trip.onSpeed(v, ts) else offDetector?.onRpm(v, ts)
+                    if (m == Metric.SPEED) {
+                        trip.onSpeed(v, ts)
+                        if (v != null) sensors?.obdSpeed = ts to v
+                        if (arrival.onSpeed(v, ts)) {
+                            event("ARRIVAL", "Llegada: velocidad 0 sostenida tras rodar")
+                            if (!MonitorRepository.state.value.extendedRecording) MonitorRepository.update { it.copy(arrivalOffer = true) }
+                        }
+                        if (v != null && v >= ArrivalDetector.MOVING_KMH && MonitorRepository.state.value.arrivalOffer) {
+                            MonitorRepository.update { it.copy(arrivalOffer = false) }
+                        }
+                    } else offDetector?.onRpm(v, ts)
                 }
                 Metric.DISTANCE_SINCE_CLEAR -> trip.onDistanceSinceClear(v, ts)
                 else -> {}
@@ -559,7 +779,11 @@ class MonitoringService : Service() {
         }
         if (v != null) rememberExperimental(m)
         var group: CorrelationGroup? = null
-        if (v != null && m == Metric.FAN_DUTY) { fanSession.onReading(ts, v); group = correlation.onFanDuty(ts, v, raw) }
+        if (v != null && m == Metric.FAN_DUTY) {
+            fanSession.onReading(ts, v); group = correlation.onFanDuty(ts, v, raw)
+            transitions.onFanDemand(ts, v)?.let { if (activeBurst == null) burstRequested = it }
+            guided?.takeIf { it.phase == FanTestPhase.AC_ON }?.let { onGuidedDemand(ts, v) }
+        }
         if (v != null && m == Metric.AC_STATE) group = correlation.onAcState(ts, v, raw)
         if (v != null && m == Metric.GEN_FC) group = correlation.onGenFc(ts, v, raw)
         onCorrelation(group)
@@ -765,6 +989,7 @@ class MonitoringService : Service() {
             intel.tick(now)?.let(::onRecoveryClosed)
             publish(now)
             persistCorrelations(now)
+            checkGuided()
             if (now - lastSampleAt >= 2000) { lastSampleAt = now; recordSample(now) }
             if (offDetector?.isOff(now) == true) {
                 val min = VehicleOffDetector.TIMEOUT_MS / 60_000
@@ -822,7 +1047,262 @@ class MonitoringService : Service() {
         }
     }
 
-    private fun recordSample(now: Long) {
+    /** Tras grabar la fila del cambio de A/C: dispara la rafaga (punto 3). */
+    private fun onAcMarked(m: Mark) {
+        transitions.onManual(m.at)?.let { if (activeBurst == null) burstRequested = it }
+    }
+
+    // ================= Rafaga =================
+
+    private suspend fun startBurst(c: Elm327Client, ev: TransitionEvent) {
+        // Temporizado adaptativo agresivo solo durante la rafaga; ATST queda en el valor del adaptador (un tope fijo
+        // corto en un clon lento da NO DATA y le quitaria lecturas al refrigerante).
+        val atat = (c.command("ATAT2", 1000) as? ElmResponse.Ok)?.let { "OK" } ?: "no soportado"
+        val pre = burstHistory.filter { it.atMs >= ev.atMs - 5_000 }.toMutableList()
+        val b = ActiveBurst(ev, BurstPlan(System.currentTimeMillis()), pre, BurstRateMeter(), atat)
+        activeBurst = b
+        event("BURST_START", "Ráfaga #${ev.id}: ${ev.type.label} (${ev.before ?: "?"} → ${ev.after ?: "?"} %). ATAT2: $atat")
+        publishBurst(b, active = true)
+    }
+
+    private suspend fun finishBurst(c: Elm327Client, b: ActiveBurst) {
+        activeBurst = null
+        runCatching { c.command("ATAT1", 1000) }
+        val stats = BurstStatsCalc.compute(b.event.atMs, b.samples)
+        val sid = MonitorRepository.state.value.sessionId
+        val name = BurstCsv.fileName(b.event)
+        val file = sid?.let { writeSessionFile(it, name, BurstCsv.text(b.samples)) }
+        val rate = b.meter.total()
+        event("BURST", "Ráfaga #${b.event.id} (${b.event.type.label}): " +
+            "excitación ${fmt(stats.genFcDeltaPct, "%+.1f %%")}, carga ${fmt(stats.loadDeltaPct, "%+.1f %%")}, " +
+            "caída ECU ${fmt(stats.ecuVoltDropV, "%.3f V")}, caída alternador ${fmt(stats.genVoltDropV, "%.3f V")}, " +
+            "RPM ${fmt(stats.rpmDelta, "%+.0f")}. Tasa ${fmt(rate, "%.1f")} muestras/s (" +
+            b.meter.perCommand().entries.joinToString { "${it.key} ${"%.2f".format(java.util.Locale.US, it.value)}" } + "). ATAT2: ${b.atat}. Archivo $name")
+        publishBurst(b, active = false, stats = stats, file = file?.name)
+        guided?.takeIf { it.phase.active && b.event.type.name == "SUBE" && guidedRec.firstUpStats == null }?.let { guidedRec = guidedRec.copy(firstUpStats = stats) }
+    }
+
+    private fun publishBurst(b: ActiveBurst, active: Boolean, stats: com.thermoguard.obd.core.burst.BurstStats? = null, file: String? = null) {
+        MonitorRepository.update {
+            it.copy(burst = BurstInfo(b.event.id.toLong(), b.event.type.label, b.event.atMs, active, b.meter.total(), b.meter.perCommand(),
+                stats ?: it.burst?.stats?.takeIf { _ -> it.burst.eventId == b.event.id.toLong() }, b.atat, file))
+        }
+    }
+
+    /** Archivos de la sesion (rafagas, acustica, informe de la prueba): files/route/session_<id>/. */
+    private suspend fun writeSessionFile(sessionId: Long, name: String, text: String): File? = withContext(Dispatchers.IO) {
+        runCatching {
+            File(sessionDir(this@MonitoringService, sessionId).apply { mkdirs() }, name).apply { writeText(text) }
+        }.getOrNull()
+    }
+
+    private fun fmt(v: Double?, pattern: String) = v?.let { String.format(java.util.Locale.US, pattern, it) } ?: "sin dato"
+
+    // ================= Prueba guiada =================
+
+    private fun startGuided() {
+        val s = MonitorRepository.state.value
+        if (!s.running) return
+        val now = System.currentTimeMillis()
+        val g = GuidedFanTest()
+        g.onSample(now, engine.status.currentC.takeIf { !engine.status.isStale }, s.telemetry.fresh(Metric.SPEED, now), s.telemetry.fresh(Metric.RPM, now))
+        val failures = g.start(now)
+        if (failures.isEmpty()) {
+            guided = g
+            guidedRec = GuidedRecord(startedAt = now)
+            stopAlarm()
+            event("GUIDED_TEST", "Prueba guiada iniciada a ${engine.status.currentC?.roundToInt()} °C")
+        } else guided = null
+        MonitorRepository.update { it.copy(guided = GuidedInfo(g.phase, g.remainingMs(now), failures, startedAt = now.takeIf { failures.isEmpty() })) }
+    }
+
+    private fun onGuidedDemand(ts: Long, pct: Double) {
+        val r = guidedRec
+        guidedRec = r.copy(maxDemand = maxOf(r.maxDemand ?: 0.0, pct), firstDemandAt = r.firstDemandAt ?: ts.takeIf { pct > 0 })
+        // Con demanda en la fase con A/C: captura activa a los 5 s, si hay base y permiso.
+        if (pct > 0 && r.activeCaptureStarted.not() && acousticBaseline != null) {
+            guidedRec = guidedRec.copy(activeCaptureStarted = true)
+            scope.launch { delay(5_000); captureAcoustic(manual = false) }
+        }
+    }
+
+    /** Fases, aborto y fin, en cada ECT y cada segundo. */
+    private fun checkGuided() {
+        val g = guided ?: return
+        val now = System.currentTimeMillis()
+        val before = MonitorRepository.state.value.guided.phase
+        g.tick(now)
+        if (g.phase != before) {
+            event("GUIDED_TEST", "Fase: ${g.phase.label}")
+            when (g.phase) {
+                FanTestPhase.ABORTED -> g.abort?.let { a ->
+                    startAlarm()
+                    event("GUIDED_TEST", "ABORTADA: ${a.reason.label} (ECT ${a.ectC?.roundToInt() ?: "--"} °C). ${a.instruction}", a.ectC)
+                    runCatching {
+                        getSystemService(NotificationManager::class.java).notify(Notifications.GUIDED_ID, Notifications.guidedAbort(this, a.reason.label, a.instruction))
+                    }
+                    finishGuided(now)
+                }
+                FanTestPhase.DONE -> finishGuided(now)
+                else -> {}
+            }
+        }
+        // Base acustica a los 40 s de la fase sin A/C (deja 10 s de captura antes de pedir el A/C).
+        if (g.phase == FanTestPhase.BASELINE_AC_OFF && !guidedRec.baselineCaptureStarted && (g.remainingMs(now) ?: 0) <= 20_000) {
+            guidedRec = guidedRec.copy(baselineCaptureStarted = true)
+            scope.launch { captureAcoustic(manual = false, forceBaseline = true) }
+        }
+        publishGuided()
+    }
+
+    private fun publishGuided() {
+        val g = guided
+        val now = System.currentTimeMillis()
+        MonitorRepository.update { s ->
+            s.copy(guided = if (g == null) s.guided else s.guided.copy(phase = g.phase, remainingMs = g.remainingMs(now), abort = g.abort, failures = emptyList()))
+        }
+    }
+
+    private fun finishGuided(now: Long) {
+        val r = guidedRec
+        val slopes = StationarySlope.session(r.samples, StationarySlope.WINDOW_30S)
+        val acOn = r.acOnAt
+        val inPhase = r.samples.filter { acOn != null && it.t >= acOn && it.ectC != null }
+        val input = FanTestInput(
+            maxDemandAcPct = r.maxDemand,
+            secondsToFirstDemand = if (acOn != null && r.firstDemandAt != null) (r.firstDemandAt - acOn) / 1000.0 else null,
+            excitationDeltaPct = r.firstUpStats?.genFcDeltaPct,
+            voltageDropV = r.firstUpStats?.ecuVoltDropV,
+            acousticPeakDb = r.acousticPeakDb,
+            slopeZeroDemandCPerMin = slopes.zeroDemand.medianCPerMin,
+            slopeWithDemandCPerMin = slopes.activeDemand.medianCPerMin,
+            ectStartC = r.ectStartC,
+            ectTrendCPerMin = inPhase.takeIf { it.size >= 3 }?.let { StationarySlope.leastSquares(it.map { p -> p.t to p.ectC!! }) },
+        )
+        val verdict = FanVerdictEngine.evaluate(input)
+        val report = buildString {
+            appendLine("Prueba guiada del ventilador con A/C")
+            appendLine("Fase final: ${guided?.phase?.label}")
+            guided?.abort?.let { appendLine("Aborto: ${it.reason.label} a ${it.ectC} °C. ${it.instruction}") }
+            appendLine("Veredicto: ${verdict.text}")
+            appendLine("Regla: ${verdict.rule}")
+            if (verdict.missing.isNotEmpty()) appendLine("Faltan: ${verdict.missing.joinToString()}")
+            appendLine("Valores crudos:")
+            verdict.used.forEach { (k, v) -> appendLine("  $k = ${v ?: "sin dato"}") }
+            appendLine("Ventanas de pendiente en parado (30 s): ${slopes.windows.size}")
+            slopes.windows.forEach { w -> appendLine("  ${w.startMs}: ${"%.2f".format(java.util.Locale.US, w.slopeCPerMin)} °C/min, ECT media ${"%.1f".format(java.util.Locale.US, w.meanEctC)}, grupo ${w.fanGroup}") }
+        }
+        val sid = MonitorRepository.state.value.sessionId
+        if (sid != null) scope.launch { writeSessionFile(sid, "guided_${now}.txt", report) }
+        event("GUIDED_TEST", "Veredicto: ${verdict.text} Valores: " + verdict.used.entries.joinToString { "${it.key}=${it.value ?: "sin dato"}" })
+        MonitorRepository.update { it.copy(guided = it.guided.copy(verdict = verdict)) }
+    }
+
+    private fun startAlarm() {
+        stopAlarm()
+        alarmTone = runCatching { android.media.ToneGenerator(android.media.AudioManager.STREAM_ALARM, 100) }.getOrNull()
+        alarmTone?.startTone(android.media.ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 8_000)
+    }
+
+    private fun stopAlarm() {
+        alarmTone?.let { runCatching { it.stopTone(); it.release() } }
+        alarmTone = null
+    }
+
+    // ================= Acustica =================
+
+    /**
+     * Captura de 10 s. Con demanda 0 (o [forceBaseline]) queda como base; con demanda > 0 se compara con la base.
+     * Sin dato de demanda no se clasifica: se informa y no se usa.
+     */
+    private suspend fun captureAcoustic(manual: Boolean, forceBaseline: Boolean = false) {
+        if (acousticJob?.isActive == true) return
+        if (!AcousticCapture.granted(this)) {
+            MonitorRepository.update { it.copy(acoustic = it.acoustic.copy(message = "Falta el permiso del micrófono: concédelo en Prueba de ruta")) }
+            return
+        }
+        acousticJob = scope.launch {
+            MonitorRepository.update { it.copy(acoustic = it.acoustic.copy(capturing = true, message = "Capturando 10 s…")) }
+            val startAt = System.currentTimeMillis()
+            val demand = MonitorRepository.state.value.experimental.let { e -> e.fanPct?.takeIf { e.fanAt?.let { at -> startAt - at <= 10_000 } == true } }
+            val spec = AcousticCapture.capture(this@MonitoringService)
+            val sid = MonitorRepository.state.value.sessionId
+            if (spec == null) {
+                MonitorRepository.update { it.copy(acoustic = it.acoustic.copy(capturing = false, message = "No se pudo abrir el micrófono")) }
+                return@launch
+            }
+            val n = ++fileSeq
+            sid?.let { writeSessionFile(it, "acoustic_${n}.txt", spec.serialize()) }
+            val blades = prefs.fanBlades().takeIf { it > 0 }
+            val msg: String
+            var info = MonitorRepository.state.value.acoustic.copy(capturing = false)
+            when {
+                forceBaseline || demand == 0.0 -> {
+                    acousticBaseline = spec
+                    msg = "Base guardada (demanda ${demand?.roundToInt() ?: "?"} %), ${spec.peaks.size} picos"
+                    info = info.copy(baselineAt = startAt)
+                }
+                demand == null -> msg = "Sin dato de demanda del ventilador: captura no clasificada"
+                acousticBaseline == null -> msg = "Falta una captura base con demanda 0"
+                else -> {
+                    val sig = FanAcoustics.compare(acousticBaseline!!, spec, blades = blades)
+                    msg = if (sig == null) "Sin pico nuevo con demanda ${demand.roundToInt()} % (umbral 6 dB)"
+                    else "Pico nuevo ${sig.hz.roundToInt()} Hz, +${"%.1f".format(java.util.Locale.US, sig.dbOverBaselineFloor)} dB" +
+                        (sig.rpm?.let { " (${it.roundToInt()} rpm con $blades aspas)" } ?: "")
+                    info = info.copy(lastPeakDb = sig?.dbOverBaselineFloor ?: 0.0, lastPeakHz = sig?.hz, lastRpm = sig?.rpm)
+                    if (guided?.phase?.active == true || guided?.phase == FanTestPhase.DONE) guidedRec = guidedRec.copy(acousticPeakDb = sig?.dbOverBaselineFloor ?: 0.0)
+                }
+            }
+            event("ACOUSTIC", (if (manual) "Captura manual: " else "Captura de la prueba: ") + msg + ". Archivo acoustic_$n.txt")
+            MonitorRepository.update { it.copy(acoustic = info.copy(message = msg)) }
+        }
+    }
+
+    // ================= Fotos de diagnostico (0101, DTC 03/07/0A y freeze frame) =================
+
+    /** Al primer enlace de la sesion y al detener: se encola y se lee un comando por vuelta, tras el ECT. */
+    private fun endOrStartDiagPending(): Boolean = diagQueue.isNotEmpty()
+
+    private fun queueDiag(label: String) {
+        diagLabel = label
+        diagResults.clear()
+        diagQueue.clear()
+        diagQueue.addAll(listOf("0101", "03", "07", "0A"))
+    }
+
+    private suspend fun diagStep(c: Elm327Client) {
+        // Solo justo despues de un ECT fresco: el refrigerante nunca espera mas de una consulta.
+        if (lastEctOkAt?.let { System.currentTimeMillis() - it < 800 } != true) return
+        val cmd = diagQueue.removeFirst()
+        val r = c.command(cmd, 2000)
+        diagResults += cmd to r
+        if (cmd == "03") {
+            val stored = DtcReader.read(0x03, r)
+            if (stored.codes.isNotEmpty()) diagQueue.addAll(FreezeFrame.REQUESTS)
+        }
+        if (diagQueue.isEmpty()) finishDiag()
+    }
+
+    private fun finishDiag() {
+        val text = buildString {
+            for ((cmd, r) in diagResults) {
+                val raw = (r as? ElmResponse.Ok)?.lines?.joinToString(" ") ?: (r as ElmResponse.Error).error.name
+                append(cmd).append(": ")
+                when (cmd) {
+                    "0101" -> MilStatus.fromResponse(r).firstOrNull()?.let { append("MIL ${if (it.milOn) "encendida" else "apagada"}, ${it.dtcCount} DTC") } ?: append("sin respuesta")
+                    "03", "07", "0A" -> DtcReader.read(cmd.toInt(16), r).let { append(it.status.name).append(" ").append(it.codes.joinToString().ifEmpty { "sin códigos" }) }
+                    else -> if (cmd == "020200") append("DTC del freeze frame ${FreezeFrame.decodeDtc(r) ?: "ninguno"}")
+                        else FreezeFrame.PIDS.find { FreezeFrame.request(it.pid) == cmd }?.let { p -> append("${p.label} ${FreezeFrame.decode(p, r) ?: "sin dato"} ${p.unit}") }
+                }
+                append(" [").append(raw).append("]\n")
+            }
+        }
+        event(if (diagLabel == "FIN") "DTC_END" else "DTC_START", text.trim())
+        diagDone?.complete(Unit)
+    }
+
+    /** Fila periodica, o la propia de una marca ([mark], con su hora). El estado manual vigente va en todas. */
+    private fun recordSample(now: Long, mark: Mark? = null) {
         val s = MonitorRepository.state.value
         val id = s.sessionId ?: return
         val t = s.telemetry
@@ -840,7 +1320,7 @@ class MonitoringService : Service() {
                 atfC = t.fresh(Metric.ATF_TEMP, now, 15_000),
                 idleTotalSec = status.secondsIdleEngineOn,
                 idleStreakSec = status.idleStreakSec,
-                distanceKm = trip.km,
+                distanceKm = null, // v10: la del GPS (la pone withRoute); la de OBD va en distanceObdKm
                 drivingContext = s.insight.context.name.takeIf { !status.isStale },
                 engineRunning = t.fresh(Metric.RPM, now)?.let { it >= 300 },
                 trend30 = s.insight.trend30.takeIf { !status.isStale },
@@ -853,7 +1333,21 @@ class MonitoringService : Service() {
                     status.isStale -> "STALE"
                     else -> "GOOD"
                 },
+                ectAgeMs = status.lastValidAt?.let { now - it }?.takeIf { !status.isStale },
+                iatC = t.fresh(Metric.INTAKE_TEMP, now, SLOW_PID_MAX_AGE_MS),
+                mafGs = t.fresh(Metric.MAF, now, SLOW_PID_MAX_AGE_MS),
+                mapKpa = t.fresh(Metric.MAP, now, SLOW_PID_MAX_AGE_MS),
+                timingDeg = t.fresh(Metric.TIMING_ADVANCE, now, SLOW_PID_MAX_AGE_MS),
+                stftPct = t.fresh(Metric.STFT1, now, SLOW_PID_MAX_AGE_MS),
+                ltftPct = t.fresh(Metric.LTFT1, now, SLOW_PID_MAX_AGE_MS),
+                runTimeS = t.fresh(Metric.RUN_TIME, now, SLOW_PID_MAX_AGE_MS),
+                ambientC = t.fresh(Metric.AMBIENT_TEMP, now, SLOW_PID_MAX_AGE_MS),
+                baroKpa = t.fresh(Metric.BARO, now, SLOW_PID_MAX_AGE_MS),
+                oilC = t.fresh(Metric.OIL_TEMP, now, SLOW_PID_MAX_AGE_MS),
+                distanceObdKm = trip.km,
+                burstEventId = activeBurst?.event?.id?.toLong(),
             ).withElectrical(electrical.row(now)).withExperimental(s.experimental, now, correlation.activeId(now))
+                .withRoute(s.route, mark).withSensors(s.sensors, now)
         )
     }
 
@@ -884,6 +1378,11 @@ class MonitoringService : Service() {
         val running = MonitorRepository.state.value.running
         // Con la app al frente el overlay sobra y tapa la propia interfaz.
         val appVisible = MonitorRepository.state.value.appVisible
+        // Con la app al frente: sumar ubicacion y microfono al servicio, y reabrir el GPS si el permiso llego despues.
+        if (running && appVisible) {
+            goForeground()
+            sensors?.ensureGps()
+        }
         if (settings.overlayEnabled && running && appVisible) {
             overlay.hide()
             MonitorRepository.update { it.copy(overlayVisible = false, overlayPermissionMissing = !Settings.canDrawOverlays(this)) }
@@ -904,6 +1403,19 @@ class MonitoringService : Service() {
     /** [reason] != null: parada automatica, se registra en la sesion y se avisa con una notificacion. */
     private suspend fun stopMonitoring(stopService: Boolean = true, reason: String? = null) {
         MazdaLabRepository.update { it.suspend("monitoreo detenido") }
+        // Foto final de DTC si la ECU sigue contestando (hasta 15 s; el sondeo sigue mientras tanto).
+        if (client != null && MonitorRepository.state.value.ecuOnline && monitorJob?.isActive == true) {
+            val done = CompletableDeferred<Unit>()
+            diagDone = done
+            queueDiag("FIN")
+            withTimeoutOrNull(15_000) { done.await() }
+            diagDone = null
+            diagQueue.clear()
+        }
+        sensors?.stop()
+        sensors = null
+        acousticJob?.cancel()
+        stopAlarm()
         monitorJob?.cancelAndJoin()
         tickerJob?.cancelAndJoin()
         monitorJob = null
@@ -918,7 +1430,8 @@ class MonitoringService : Service() {
         val rec = recorder
         recorder = null
         if (rec != null && s.sessionId != null) {
-            withContext(NonCancellable + Dispatchers.IO) { rec.finish(s.sessionId, System.currentTimeMillis(), engine.status, trip.km) }
+            val km = s.sensors.gpsDistanceKm?.takeIf { it > 0 } ?: trip.km
+            withContext(NonCancellable + Dispatchers.IO) { rec.finish(s.sessionId, System.currentTimeMillis(), engine.status, km) }
         }
         notifier.stopAll()
         overlay.hide()
@@ -946,6 +1459,9 @@ class MonitoringService : Service() {
     }
 
     override fun onDestroy() {
+        voice.release()
+        sensors?.stop()
+        stopAlarm()
         notifier.stopAll()
         notifier.release()
         overlay.hide()
@@ -962,6 +1478,20 @@ class MonitoringService : Service() {
         super.onDestroy()
     }
 
+    /** Lo que la prueba guiada acumula para el veredicto. */
+    private data class GuidedRecord(
+        val startedAt: Long? = null,
+        val acOnAt: Long? = null,
+        val ectStartC: Double? = null,
+        val maxDemand: Double? = null,
+        val firstDemandAt: Long? = null,
+        val firstUpStats: com.thermoguard.obd.core.burst.BurstStats? = null,
+        val acousticPeakDb: Double? = null,
+        val baselineCaptureStarted: Boolean = false,
+        val activeCaptureStarted: Boolean = false,
+        val samples: MutableList<StationarySample> = mutableListOf(),
+    )
+
     companion object {
         const val ACTION_START_REAL = "com.thermoguard.obd.START_REAL"
         const val ACTION_START_SIM = "com.thermoguard.obd.START_SIM"
@@ -971,6 +1501,19 @@ class MonitoringService : Service() {
         const val ACTION_SYNC_OVERLAY = "com.thermoguard.obd.SYNC_OVERLAY"
         /** Reintento manual (desde el laboratorio) de FAN_DUTY y AC_STATE en el sondeo del tablero. */
         const val ACTION_RETRY_EXPERIMENTAL = "com.thermoguard.obd.RETRY_EXPERIMENTAL"
+        /** Tras la llegada: seguir grabando con motor apagado y contacto puesto hasta que el usuario cierre. */
+        const val ACTION_KEEP_RECORDING = "com.thermoguard.obd.KEEP_RECORDING"
+        const val ACTION_DISMISS_ARRIVAL = "com.thermoguard.obd.DISMISS_ARRIVAL"
+        const val ACTION_MARK = "com.thermoguard.obd.MARK"
+        const val ACTION_UNDO_MARK = "com.thermoguard.obd.UNDO_MARK"
+        const val ACTION_GUIDED_START = "com.thermoguard.obd.GUIDED_START"
+        const val ACTION_GUIDED_AC_ON = "com.thermoguard.obd.GUIDED_AC_ON"
+        const val ACTION_GUIDED_CANCEL = "com.thermoguard.obd.GUIDED_CANCEL"
+        const val ACTION_ACOUSTIC_CAPTURE = "com.thermoguard.obd.ACOUSTIC_CAPTURE"
+        const val ACTION_CALIBRATE_PITCH = "com.thermoguard.obd.CALIBRATE_PITCH"
+        const val EXTRA_MARK_TYPE = "mark_type"
+        const val EXTRA_MARK_VALUE = "mark_value"
+        const val EXTRA_MARK_NOTE = "mark_note"
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_NAME = "name"
         const val EXTRA_SCENARIO = "scenario"
@@ -979,7 +1522,18 @@ class MonitoringService : Service() {
         /** Sin refrigerante valido durante este tiempo, la ECU entera se considera callada. */
         private const val ECU_SILENT_MS = 3000L
         private const val ENGINE_RUNNING_RPM = 300.0
+        /** PIDs secundarios a 10 s (hasta 40 s si el adaptador se satura): una fila los usa mientras no pasen de esta edad. */
+        private const val SLOW_PID_MAX_AGE_MS = 45_000L
         private val VOLTAGE_METRICS = setOf(Metric.ECU_VOLTAGE, Metric.ADAPTER_VOLTAGE)
+        /** Comando de la rafaga y la metrica del sondeo que lo lee (mismo camino de decodificacion y validacion). */
+        private val BURST_METRICS = mapOf(
+            BurstPlan.FAN to Metric.FAN_DUTY, BurstPlan.GEN_FC to Metric.GEN_FC, BurstPlan.GEN_V to Metric.GEN_V,
+            BurstPlan.ECU_V to Metric.ECU_VOLTAGE, BurstPlan.RPM to Metric.RPM, BurstPlan.LOAD to Metric.ENGINE_LOAD, BurstPlan.ECT to Metric.COOLANT,
+        )
+        private val BURST_COMMANDS = BURST_METRICS.entries.associate { (k, v) -> v to k }
+
+        /** Carpeta de los archivos de la sesion (rafagas, acustica, prueba guiada). */
+        fun sessionDir(context: Context, sessionId: Long) = File(context.filesDir, "route/session_$sessionId")
 
         fun startReal(context: Context, address: String, name: String?) =
             ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java)
@@ -988,6 +1542,13 @@ class MonitoringService : Service() {
         fun startSimulation(context: Context, scenario: SimScenario) =
             ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java)
                 .setAction(ACTION_START_SIM).putExtra(EXTRA_SCENARIO, scenario.name))
+
+        /** Marca desde la pantalla completa; el hub llama directo a [mark] (vive en el servicio). */
+        fun sendMark(context: Context, type: MarkType, value: String? = null, note: String? = null) {
+            if (!MonitorRepository.state.value.running) return
+            ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java).setAction(ACTION_MARK)
+                .putExtra(EXTRA_MARK_TYPE, type.csv).putExtra(EXTRA_MARK_VALUE, value).putExtra(EXTRA_MARK_NOTE, note))
+        }
 
         /** Acciones sobre un servicio ya en marcha. No arrancan monitorizacion por si solas. */
         fun send(context: Context, action: String) {
